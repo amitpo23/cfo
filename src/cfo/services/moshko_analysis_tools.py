@@ -16,6 +16,7 @@ with ``truncated`` / ``omitted_lines`` stated when lines are dropped.
 from __future__ import annotations
 
 import re
+from calendar import monthrange
 from datetime import date
 from itertools import islice
 from typing import Any
@@ -389,6 +390,19 @@ def _bucket_books(period: dict) -> dict:
     }
 
 
+def _is_empty_partial_bucket(period: dict, hi: date) -> bool:
+    """The last, still-running bucket with no book documents on either side."""
+    try:
+        bucket_end = date.fromisoformat(period["end"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if bucket_end != hi or hi.month % 3 == 0 and hi.day == monthrange(hi.year, hi.month)[1]:
+        return False  # not the current bucket, or the quarter is already complete
+    books = period.get("books") or {}
+    return ((books.get("revenue") or {}).get("amount") is None
+            and (books.get("costs") or {}).get("amount") is None)
+
+
 async def get_pnl(db, org_id: int, *, months: int | None = None, start: str | None = None,
                   end: str | None = None, **_kwargs) -> dict:
     """Profit and loss from the same payload the /pnl screen reads. No tax estimate.
@@ -399,6 +413,7 @@ async def get_pnl(db, org_id: int, *, months: int | None = None, start: str | No
     is not allowed). Bank in/out/net is a separate cash view, not profit.
     """
     snapped = False
+    months_form = not (start or end)
     try:
         if start or end:
             lo = _parse_date(start, "start") if start else None
@@ -424,7 +439,19 @@ async def get_pnl(db, org_id: int, *, months: int | None = None, start: str | No
     except _InputError as exc:
         return _error(str(exc))
     payload = period_payload(db, org_id, grain=use_grain, start=lo, end=hi, as_of=_today())
+    trimmed_to = None
+    periods = payload.get("periods") or []
+    if months_form and len(periods) > 1 and _is_empty_partial_bucket(periods[-1], hi):
+        # The current quarter has no documents yet: end at the previous quarter's last day.
+        hi = date.fromisoformat(periods[-2]["end"])
+        trimmed_to = hi
+        payload = period_payload(db, org_id, grain=use_grain, start=lo, end=hi, as_of=_today())
     totals = payload.get("totals") or {}
+    notes = []
+    if snapped:
+        notes.append("תחילת התקופה עוגלה לתחילת הרבעון הקלנדרי, כדי שכל תקופת חשבון תהיה רבעון שלם.")
+    if trimmed_to:
+        notes.append(f"ברבעון הנוכחי עדיין אין מסמכים, ולכן התקופה מסתיימת ב-{trimmed_to.isoformat()}.")
     # Document-count disclosure only (no money figure): a lopsided org must not be
     # read as "in loss". Same block the old report carried.
     from .financial_reports_service import FinancialReportsService
@@ -433,9 +460,9 @@ async def get_pnl(db, org_id: int, *, months: int | None = None, start: str | No
         "source": PERIOD_SOURCE,
         "provider_calls": 0,
         "period": {"start": lo.isoformat(), "end": hi.isoformat(), "grain": use_grain},
-        **({"period_note_he": "תחילת התקופה עוגלה לתחילת הרבעון הקלנדרי, כדי שכל תקופת חשבון תהיה רבעון שלם."}
-           if snapped else {}),
-        "basis_he": "רווח לפני מס, נטו ממע\"מ, מצד הספרים (מסמכים שתויקו ברצף). מס אינו מוערך כאן.",
+        **({"period_note_he": " ".join(notes)} if notes else {}),
+        "basis_he": ("רווח לפני מס, נטו ממע\"מ, מצד הספרים (חשבוניות, חשבוניות ספק והוצאות שתויקו ברצף). "
+                     "פקודות יומן ידניות או מיובאות אינן כלולות. מס אינו מוערך כאן."),
         "books": _fig_group(totals.get("books"), ("revenue", "costs", "net")),
         "books_by_period": [_bucket_books(p) for p in payload.get("periods") or []],
         "cash_label_he": "תזרים בנק (תנועות BOOKED). זהו מזומן ולא רווח.",

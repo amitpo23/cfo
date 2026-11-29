@@ -236,3 +236,60 @@ def test_explicit_start_end_are_not_snapped(fresh_org):
     pnl = _run("get_pnl", fresh_org()["org_id"], start="2026-02-17", end="2026-03-20")
     assert pnl["period"]["start"] == "2026-02-17"
     assert "period_note_he" not in pnl
+
+
+_H2_2026 = [(2026, m) for m in range(7, 13)]
+
+
+def test_empty_current_partial_quarter_is_trimmed_off(fresh_org, monkeypatch):
+    """Jan 1-3 stub has no documents: the range ends at the previous quarter's last day."""
+    from cfo.services import moshko_analysis_tools as mod
+    monkeypatch.setattr(mod, "_today", lambda: date(2027, 1, 3))
+    org_id = fresh_org()["org_id"]
+    _seed_months(org_id, _H2_2026)
+    pnl = _run("get_pnl", org_id, months=6)
+    assert pnl["period"] == {"start": "2026-07-01", "end": "2026-12-31", "grain": "quarter"}
+    assert "2026-12-31" in pnl["period_note_he"]
+    with SessionLocal() as db:
+        raw = period_payload(db, org_id, grain="quarter", start=date(2026, 7, 1),
+                             end=date(2026, 12, 31), as_of=date(2027, 1, 3))
+    for key in ("revenue", "costs", "net"):
+        assert pnl["books"][key]["amount"] is not None
+        assert pnl["books"][key]["amount"] == raw["totals"]["books"][key]["amount"]
+    assert pnl["books"]["net"]["amount"] == 3600.0
+
+
+def test_partial_quarter_with_only_revenue_is_not_trimmed(fresh_org, monkeypatch):
+    """One side present is a real gap, not 'no documents yet'."""
+    from cfo.services import moshko_analysis_tools as mod
+    monkeypatch.setattr(mod, "_today", lambda: date(2027, 1, 3))
+    org_id = fresh_org()["org_id"]
+    _seed_months(org_id, _H2_2026)
+    with SessionLocal() as db:
+        db.add(Invoice(organization_id=org_id, invoice_number="Q-X", status=InvoiceStatus.SENT,
+                       issue_date=date(2027, 1, 2), subtotal=Decimal("100"), tax=0,
+                       total=Decimal("100"), balance=Decimal("100")))
+        db.commit()
+    pnl = _run("get_pnl", org_id, months=6)
+    assert pnl["period"]["end"] == "2027-01-03"
+    assert pnl["books"]["net"]["amount"] is None
+    assert pnl["books"]["net"]["missing_label"]
+
+
+def test_explicit_end_in_an_empty_partial_quarter_is_not_trimmed(fresh_org):
+    org_id = fresh_org()["org_id"]
+    _seed_months(org_id, _H2_2026)
+    pnl = _run("get_pnl", org_id, start="2026-07-01", end="2027-01-03")
+    assert pnl["period"]["end"] == "2027-01-03"
+    assert "period_note_he" not in pnl
+
+
+def test_description_states_the_quarter_window_and_no_literal_six_months():
+    desc = TOOLS["get_pnl"].description
+    assert "רבעון" in desc
+    assert "6 החודשים האחרונים" not in desc
+
+
+def test_basis_says_imported_journal_entries_are_excluded(fresh_org):
+    pnl = _run("get_pnl", fresh_org()["org_id"])
+    assert "פקודות יומן" in pnl["basis_he"]
