@@ -337,10 +337,12 @@ class CFOBrainService:
         }]
 
     def _cashflow_insights(self, overview: dict) -> list[dict]:
-        cash = Decimal(str(overview["cash"]["bank_account_balance"]))
-        net_bank_flow = Decimal(str(overview["cash"]["net_bank_flow"]))
+        raw_cash = overview["cash"]["bank_account_balance"]
+        net_bank_flow = Decimal(str(overview["cash"]["net_bank_flow"] or 0))
+        cash = None if raw_cash is None else Decimal(str(raw_cash))
         insights = []
-        if cash < Decimal("10000"):
+        # honest-null: an unknown balance is not a low balance.
+        if cash is not None and cash < Decimal("10000"):
             insights.append({
                 "fingerprint": "cash:low_balance",
                 "insight_type": "cashflow",
@@ -363,7 +365,10 @@ class CFOBrainService:
         return insights
 
     def _payables_insights(self, overview: dict) -> list[dict]:
-        cash = Decimal(str(overview["cash"]["bank_account_balance"]))
+        raw_cash = overview["cash"]["bank_account_balance"]
+        if raw_cash is None:
+            return []  # unknown balance: no pressure claim either way
+        cash = Decimal(str(raw_cash))
         upcoming = Decimal(str(overview["control"]["upcoming_bills_amount_14d"]))
         if upcoming <= 0:
             return []

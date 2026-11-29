@@ -247,7 +247,7 @@ def test_low_cash_creates_alert(fresh_org):
     try:
         db.add(Account(
             organization_id=org_id, name="בנק", account_type=AccountType.BANK,
-            balance=Decimal("1000"),
+            raw_account_type="CHECKING", source="open_finance", external_id="chk-1", balance=Decimal("1000"), balance_as_of=datetime.now(),
         ))
         db.add(AlertRule(
             organization_id=org_id, rule_type="low_cash_threshold", is_active=True,
@@ -262,13 +262,36 @@ def test_low_cash_creates_alert(fresh_org):
         db.close()
 
 
+def test_unknown_cash_balance_raises_no_low_cash_alert_and_no_error(fresh_org, caplog):
+    """A balance with no as-of date is unknown (honest-null): no number, no false alert."""
+    org_id = fresh_org()["org_id"]
+    db = SessionLocal()
+    try:
+        db.add(Account(
+            organization_id=org_id, name="בנק", account_type=AccountType.BANK,
+            balance=Decimal("1000"),
+        ))
+        db.add(AlertRule(
+            organization_id=org_id, rule_type="low_cash_threshold", is_active=True,
+            config={"threshold": 50000},
+        ))
+        db.commit()
+
+        alerts = AlertEngine(db, org_id).evaluate_all()
+
+        assert "low_cash" not in [a.alert_type for a in alerts]
+        assert "_check_low_cash failed" not in caplog.text
+    finally:
+        db.close()
+
+
 def test_healthy_cash_does_not_alert(fresh_org):
     org_id = fresh_org()["org_id"]
     db = SessionLocal()
     try:
         db.add(Account(
             organization_id=org_id, name="בנק", account_type=AccountType.BANK,
-            balance=Decimal("100000"),
+            raw_account_type="CHECKING", source="open_finance", external_id="chk-1", balance=Decimal("100000"), balance_as_of=datetime.now(),
         ))
         db.add(AlertRule(
             organization_id=org_id, rule_type="low_cash_threshold", is_active=True,

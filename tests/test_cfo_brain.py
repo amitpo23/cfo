@@ -24,7 +24,7 @@ LOGIC given known inputs; it says nothing about whether real syncs
 populate that table correctly (already documented separately, not
 re-litigated here).
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from cfo.database import SessionLocal
@@ -212,7 +212,7 @@ def test_cashflow_insight_fires_for_low_cash_balance(fresh_org):
     try:
         db.add(Account(
             organization_id=org_id, name="בנק", account_type=AccountType.BANK,
-            balance=Decimal("500"),
+            raw_account_type="CHECKING", source="open_finance", external_id="chk-1", balance=Decimal("500"), balance_as_of=datetime.now(),
         ))
         db.commit()
 
@@ -223,13 +223,39 @@ def test_cashflow_insight_fires_for_low_cash_balance(fresh_org):
         db.close()
 
 
+def test_unknown_cash_balance_gives_no_cash_insight_and_no_generator_error(fresh_org, caplog):
+    """No as-of date on the account: the balance is unknown, not low."""
+    org_id = fresh_org()["org_id"]
+    db = SessionLocal()
+    try:
+        db.add(Account(
+            organization_id=org_id, name="בנק", account_type=AccountType.BANK,
+            balance=Decimal("500"),
+        ))
+        db.add(Bill(
+            organization_id=org_id, bill_number="BILL-U",
+            due_date=date.today() + timedelta(days=5), status=BillStatus.APPROVED,
+            balance=Decimal("18000"), total=Decimal("18000"),
+        ))
+        db.commit()
+
+        result = CFOBrainService(db, org_id).run_analysis(create_tasks=False)
+
+        assert "cashflow" not in _insight_types(result)
+        assert "payables" not in _insight_types(result)
+        assert "generator _cashflow_insights failed" not in caplog.text
+        assert "generator _payables_insights failed" not in caplog.text
+    finally:
+        db.close()
+
+
 def test_cashflow_insight_does_not_fire_for_healthy_cash(fresh_org):
     org_id = fresh_org()["org_id"]
     db = SessionLocal()
     try:
         db.add(Account(
             organization_id=org_id, name="בנק", account_type=AccountType.BANK,
-            balance=Decimal("100000"),
+            raw_account_type="CHECKING", source="open_finance", external_id="chk-1", balance=Decimal("100000"), balance_as_of=datetime.now(),
         ))
         db.commit()
 
@@ -246,7 +272,7 @@ def test_payables_insight_fires_for_cash_pressure(fresh_org):
     try:
         db.add(Account(
             organization_id=org_id, name="בנק", account_type=AccountType.BANK,
-            balance=Decimal("20000"),
+            raw_account_type="CHECKING", source="open_finance", external_id="chk-1", balance=Decimal("20000"), balance_as_of=datetime.now(),
         ))
         db.add(Bill(
             organization_id=org_id, bill_number="BILL-1",
@@ -268,7 +294,7 @@ def test_payables_insight_does_not_fire_with_low_upcoming_bills(fresh_org):
     try:
         db.add(Account(
             organization_id=org_id, name="בנק", account_type=AccountType.BANK,
-            balance=Decimal("100000"),
+            raw_account_type="CHECKING", source="open_finance", external_id="chk-1", balance=Decimal("100000"), balance_as_of=datetime.now(),
         ))
         db.add(Bill(
             organization_id=org_id, bill_number="BILL-SMALL",

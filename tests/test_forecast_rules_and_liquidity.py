@@ -24,6 +24,8 @@ against a receipt of the same amount.
 from datetime import date, datetime
 from decimal import Decimal
 
+import pytest
+
 from cfo.database import SessionLocal
 from cfo.models import Account, AccountType, BankTransaction, ClientDashboard, SumitCompany
 from cfo.services.dashboards import cash_forecast, forecast, forecast_rules, liquidity
@@ -31,6 +33,25 @@ from cfo.services.dashboards.service import validate_filing_payload
 
 TODAY = date(2026, 10, 28)
 ORG = 2
+
+
+
+@pytest.fixture
+def frozen_view_today(monkeypatch):
+    """The view model reads Open Finance freshness against the real date.
+
+    These fixtures carry an Open Finance balance dated 2026-10-28; against
+    today's date that balance is correctly stale (unknown). Pin the view clock
+    to the snapshot day so the test exercises the number path, not staleness.
+    """
+    from cfo.services.dashboards import view_model
+
+    class _Day(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 10, 28)
+
+    monkeypatch.setattr(view_model, "date", _Day)
 
 
 def _lines():
@@ -688,7 +709,7 @@ def _save_plan(client, headers, dashboard_id, payload):
     return response.json()
 
 
-def test_food_group_hapoalim_balance_is_the_opening(client, fresh_org, platform_admin):
+def test_food_group_hapoalim_balance_is_the_opening(client, fresh_org, platform_admin, frozen_view_today):
     """A blocked savings row, and a binding that predates the bank account, do not hide it.
 
     Root cause: SAVINGS was classified as checking, so a Hapoalim savings account
@@ -779,7 +800,7 @@ def test_opening_balance_is_checking_only_and_the_facility_is_separate(fresh_org
     assert result["provider_calls"] == 0
 
 
-def test_budget_entry_lines_change_the_13_week_forecast(client, fresh_org, platform_admin):
+def test_budget_entry_lines_change_the_13_week_forecast(client, fresh_org, platform_admin, frozen_view_today):
     """/budget-entry (PR #84) writes plan.budgetLines. That is what the forecast reads."""
     owner = fresh_org()
     created = client.post("/api/dashboards", headers=platform_admin["headers"], json={
@@ -827,7 +848,7 @@ def test_budget_entry_lines_change_the_13_week_forecast(client, fresh_org, platf
     assert after["weeks"][0]["in"] != before["weeks"][0]["in"]
 
 
-def test_a_card_only_binding_still_reads_the_connected_checking_account(client, fresh_org, platform_admin):
+def test_a_card_only_binding_still_reads_the_connected_checking_account(client, fresh_org, platform_admin, frozen_view_today):
     dashboard_id, _chef, food, entity_id = _office_dashboard(
         client, platform_admin, fresh_org, "food-binding",
     )
