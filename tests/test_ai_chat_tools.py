@@ -83,11 +83,10 @@ def test_write_tools_are_exactly_issue_document_and_log_attempt():
         # סליקה: חיוב בפועל ודף תשלום — כסף אמיתי, write.
         "charge_customer",
         "begin_payment_redirect",
-        # תקשורת: כל פנייה יוצאת (SMS מרובה/פקס/טיקט/רשימת תפוצה) —
+        # תקשורת: כל פנייה יוצאת (SMS מרובה/פקס/רשימת תפוצה) —
         # write; הקריאות (רשימות/שולחים) הן read.
         "send_multiple_sms",
         "send_fax",
-        "create_ticket",
         "add_to_mailing_list",
         # טריגרים: הרשמה/ביטול webhook אצל הספק — שינוי תצורה, write.
         "subscribe_trigger",

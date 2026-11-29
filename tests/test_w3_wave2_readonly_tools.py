@@ -10,7 +10,7 @@ subscribe/unsubscribe (כתיבה) — אין מתודה עטופה לרשימת
 
 הקובץ הזה סוגר את הפער: get_billing_status + get_transaction_status,
 שני כלי קריאה עוטפים מתודות שכבר עטופות בקונקטור (Credit Card Terminal
-— Billing/Gateway), אותו התחום שכבר נחשף בו get_reference_numbers
+— Billing/Gateway), אותו התחום שכבר נחשף בו charge_customer
 ("עסקאות סליקה"). שני ה-endpoints אינם ברשימת PAID_ACTION_ENDPOINTS —
 קריאות חינמיות תחת המגביל הכללי בלבד.
 """

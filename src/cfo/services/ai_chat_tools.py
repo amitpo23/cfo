@@ -566,7 +566,7 @@ async def _get_customer_debt(db, org_id: int, *, customer_id: str, **_kwargs) ->
 # --- W3 גל 2 (המשך, 21/08/2026) — סטטוס עסקאות סליקה (מסוף אשראי) --- #
 # get_billing_status/get_transaction נשארו ALREADY_COVERED (routes/
 # payments.py) עד עכשיו; נחשפים כאן גם למושקו — אותו תחום "עסקאות
-# סליקה" שכבר נחשף חלקית ב-get_reference_numbers. שני ה-endpoints אינם
+# סליקה" שכבר נחשף חלקית (charge_customer/begin_payment_redirect). שני ה-endpoints אינם
 # ב-PAID_ACTION_ENDPOINTS (קריאה חינמית, תחת המגביל הכללי). אם מודול
 # הסליקה אינו מותקן בעסק — SUMIT מחזירה שגיאה, וזו עולה honest-null
 # דרך ai_chat_service (בלי try/except מקומי, כמו שאר הכלים כאן).
@@ -857,15 +857,6 @@ async def _begin_payment_redirect(
     return {"payment_url": url, "amount": amount, "description": description}
 
 
-async def _get_reference_numbers(
-    db, org_id: int, *, transaction_ids: list[str], **_kwargs,
-) -> dict:
-    refs = await _sumit_call(
-        db, org_id, lambda c: c.get_reference_numbers([str(t) for t in transaction_ids]),
-    )
-    return {"reference_numbers": refs}
-
-
 # --- תקשורת --- #
 
 async def _send_multiple_sms(
@@ -907,17 +898,6 @@ async def _send_fax(
         fax_number=fax_number, document_content=document_base64,
     )))
     return {"status": "sent", "fax_id": result.get("fax_id"), "fax_number": fax_number}
-
-
-async def _create_ticket(
-    db, org_id: int, *, subject: str, description: str,
-    customer_id: str | None = None, **_kwargs,
-) -> dict:
-    from ..integrations.sumit_models import TicketRequest
-    ticket = await _sumit_call(db, org_id, lambda c: c.create_ticket(TicketRequest(
-        subject=subject, description=description, customer_id=customer_id,
-    )))
-    return {"ticket_id": ticket.ticket_id, "subject": ticket.subject, "status": ticket.status}
 
 
 async def _list_mailing_lists(db, org_id: int, **_kwargs) -> dict:
@@ -3751,22 +3731,6 @@ TOOLS: dict[str, ChatTool] = {
         policy_action="payment_link.create",
         fn=_begin_payment_redirect,
     ),
-    "get_reference_numbers": ChatTool(
-        name="get_reference_numbers",
-        description=(
-            "מספרי אסמכתא (שב\"א) לעסקאות סליקה לפי מזהי עסקה — לבירור "
-            "מול חברת האשראי. קריאת API אחת."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "transaction_ids": {"type": "array", "items": {"type": "string"}},
-            },
-            "required": ["transaction_ids"],
-        },
-        category="read",
-        fn=_get_reference_numbers,
-    ),
     # תקשורת
     "send_multiple_sms": ChatTool(
         name="send_multiple_sms",
@@ -3813,25 +3777,6 @@ TOOLS: dict[str, ChatTool] = {
         category="write",
         policy_action="comms.send",
         fn=_send_fax,
-    ),
-    "create_ticket": ChatTool(
-        name="create_ticket",
-        description=(
-            "פתיחת פניית שירות (טיקט) במודול שירות הלקוחות של SUMIT. "
-            "פעולת כתיבה — דורשת אישור מפורש."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "subject": {"type": "string"},
-                "description": {"type": "string"},
-                "customer_id": {"type": "string"},
-            },
-            "required": ["subject", "description"],
-        },
-        category="write",
-        policy_action="comms.send",
-        fn=_create_ticket,
     ),
     "list_mailing_lists": ChatTool(
         name="list_mailing_lists",
@@ -4979,8 +4924,8 @@ _SUMIT_TOOLS = {
     "get_crm_entity_html", "get_crm_folder", "list_crm_folders", "list_crm_views",
     "create_crm_entity", "update_crm_entity", "archive_crm_entity", "delete_crm_entity",
     "get_payment_methods", "set_payment_method", "remove_payment_method",
-    "charge_customer", "begin_payment_redirect", "get_reference_numbers",
-    "send_multiple_sms", "send_fax", "create_ticket",
+    "charge_customer", "begin_payment_redirect",
+    "send_multiple_sms", "send_fax",
     "list_mailing_lists", "add_to_mailing_list", "list_sms_senders",
     "list_stock", "subscribe_trigger", "unsubscribe_trigger",
     "verify_bank_account",

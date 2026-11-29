@@ -257,10 +257,6 @@ class ApiService {
     return this.post('/communications/sms/send', sms);
   }
 
-  async createTicket(ticket: any) {
-    return this.post('/communications/tickets', ticket);
-  }
-
   // ==================== Admin ====================
 
   async testConnection() {

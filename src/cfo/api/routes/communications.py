@@ -1,6 +1,6 @@
 """
 Communications API routes
-Handles SMS, email, fax, and customer service
+Handles SMS, email, and fax
 """
 from fastapi import APIRouter, Body, Depends, Query
 from typing import List, Optional
@@ -8,7 +8,6 @@ from typing import List, Optional
 from ...integrations.sumit_integration import SumitIntegration
 from ...integrations.sumit_models import (
     SMSRequest, SMSResponse, EmailListRequest, FaxRequest,
-    TicketRequest, TicketResponse
 )
 from ..dependencies import get_current_user, get_sumit_integration
 
@@ -134,15 +133,3 @@ async def get_letter_tracking(
         tracking_code = await sumit.get_letter_tracking_code(letter_id)
         return {"letter_id": letter_id, "tracking_code": tracking_code}
 
-
-# ==================== Customer Service ====================
-
-@router.post("/tickets", response_model=TicketResponse)
-async def create_ticket(
-    ticket: TicketRequest,
-    sumit: SumitIntegration = Depends(get_sumit_integration),
-    current_user: dict = Depends(get_current_user)
-):
-    """Create customer service ticket"""
-    async with sumit:
-        return await sumit.create_ticket(ticket)
