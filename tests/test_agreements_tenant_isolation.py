@@ -220,3 +220,25 @@ def test_corrupt_stored_row_does_not_break_others(client, fresh_org):
         db.commit()
     ids = _ids(client, o["headers"])
     assert good in ids and "AGR-BAD" not in ids
+
+
+def test_corrupt_rows_survive_subsequent_saves(client, fresh_org):
+    from cfo.models import CashflowAgreement, CashflowEntry
+    o, other = fresh_org(), fresh_org()
+    bad_ag = {"agreement_id": "AGR-BAD", "billing_cycle": "garbage"}
+    bad_en = {"entry_id": "CF-BAD", "flow_type": "garbage"}
+    _one(client, other["headers"], "other")
+    with SessionLocal() as db:
+        db.add(CashflowAgreement(organization_id=o["org_id"], agreement_id="AGR-BAD", data=bad_ag))
+        db.add(CashflowEntry(organization_id=o["org_id"], entry_id="CF-BAD", data=bad_en))
+        db.commit()
+    good = _one(client, o["headers"], "good")
+    r = client.put(f"/api/financial/agreements/{good}", json={"title": "good2"}, headers=o["headers"])
+    assert r.status_code == 200, r.text
+    with SessionLocal() as db:
+        ag = db.query(CashflowAgreement).filter_by(organization_id=o["org_id"], agreement_id="AGR-BAD").one()
+        en = db.query(CashflowEntry).filter_by(organization_id=o["org_id"], entry_id="CF-BAD").one()
+        assert ag.data == bad_ag and en.data == bad_en
+        assert db.query(CashflowAgreement).filter_by(organization_id=o["org_id"], agreement_id=good).count() == 1
+        assert db.query(CashflowAgreement).filter_by(organization_id=other["org_id"]).count() == 1
+    assert _ids(client, o["headers"])[good]["title"] == "good2"

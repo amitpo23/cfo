@@ -219,6 +219,9 @@ class AgreementCashFlowService:
         # the in-memory working dataclasses on init; written back after each mutation.
         self._agreements: Dict[str, Agreement] = {}
         self._cash_flow_entries: List[CashFlowEntry] = []
+        # Rows _load could not parse: preserved untouched by _save.
+        self._skipped_agreement_ids: set = set()
+        self._skipped_entry_ids: set = set()
         self._load()
 
     # ==================== Persistence ====================
@@ -237,6 +240,7 @@ class AgreementCashFlowService:
                 logger.error("skipping unparseable cashflow agreement id=%s org=%s reason=%s",
                              getattr(row, "agreement_id", "?"), self.organization_id,
                              type(exc).__name__)
+                self._skipped_agreement_ids.add(row.agreement_id)
                 continue
             self._agreements[ag.agreement_id] = ag
         self._cash_flow_entries = []
@@ -247,18 +251,25 @@ class AgreementCashFlowService:
             except Exception as exc:
                 logger.error("skipping unparseable cashflow entry id=%s org=%s reason=%s",
                              getattr(r, "entry_id", "?"), self.organization_id, type(exc).__name__)
+                self._skipped_entry_ids.add(r.entry_id)
 
     def _save(self) -> None:
         """Write the full in-memory state back to the database (small per-org)."""
         from ..models import CashflowAgreement, CashflowEntry
         org = self.organization_id
-        self.db.query(CashflowAgreement).filter(
-            CashflowAgreement.organization_id == org).delete()
+        ag_q = self.db.query(CashflowAgreement).filter(
+            CashflowAgreement.organization_id == org)
+        if self._skipped_agreement_ids:
+            ag_q = ag_q.filter(~CashflowAgreement.agreement_id.in_(self._skipped_agreement_ids))
+        ag_q.delete(synchronize_session=False)
         for ag in self._agreements.values():
             self.db.add(CashflowAgreement(
                 organization_id=org, agreement_id=ag.agreement_id, data=_jsonable(asdict(ag))))
-        self.db.query(CashflowEntry).filter(
-            CashflowEntry.organization_id == org).delete()
+        en_q = self.db.query(CashflowEntry).filter(
+            CashflowEntry.organization_id == org)
+        if self._skipped_entry_ids:
+            en_q = en_q.filter(~CashflowEntry.entry_id.in_(self._skipped_entry_ids))
+        en_q.delete(synchronize_session=False)
         for e in self._cash_flow_entries:
             self.db.add(CashflowEntry(
                 organization_id=org, entry_id=e.entry_id, data=_jsonable(asdict(e))))
