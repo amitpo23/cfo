@@ -840,6 +840,7 @@ async def get_agreement_revenue_summary(
 async def sync_outstanding_invoices(
     db: Session = Depends(get_db),
     org_id: int = Depends(get_current_org_id),
+    _actor=Depends(require_admin),
 ):
     """סנכרון חשבוניות פתוחות"""
     service = AgreementCashFlowService(db, organization_id=org_id)
