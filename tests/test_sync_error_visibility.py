@@ -18,6 +18,7 @@ import pytest
 from cfo.database import SessionLocal, init_db
 from cfo.models import IntegrationConnection, Organization, SyncRun, SyncStatus
 from cfo.services.connector_base import FetchResult
+from cfo.services.credentials_vault import encrypt_credentials
 from cfo.services.sync_engine import SyncEngine
 
 CRED_ERROR = "SUMIT API error: Invalid Credentials (CompanyID/APIKey are incorrect)"
@@ -127,13 +128,18 @@ def test_integration_status_surfaces_last_sync_error_without_flipping_connection
     and `configured.sumit` are left untouched (4 existing dashboards render
     connections.sumit truthily -- flipping its string would falsely read as a
     non-connection rather than a broken one, and configured means "has
-    credentials", not "currently working")."""
+    credentials", not "currently working").
+
+    Since #95 `configured.sumit` is resolved from real per-org credentials
+    (resolve_sumit_credentials), not from an active row alone, so the fixture
+    stores a (fake, encrypted) key."""
     org = fresh_org()
     org_id = org["org_id"]
 
     db = SessionLocal()
     try:
-        db.add(IntegrationConnection(organization_id=org_id, source="sumit", status="active"))
+        db.add(IntegrationConnection(organization_id=org_id, source="sumit", status="active",
+            credentials_encrypted=encrypt_credentials({"api_key": "test-key", "company_id": "1"})))
         db.add(SyncRun(
             organization_id=org_id, source="sumit", status=SyncStatus.PARTIAL,
             error_summary="1 entity types had errors",
