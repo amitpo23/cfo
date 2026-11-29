@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Any, Tuple
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 import uuid
+import logging
 from sqlalchemy.orm import Session
 import numpy as np
 
@@ -15,6 +16,9 @@ from ..database import SessionLocal
 from ..config import settings
 from ..integrations.sumit_integration import SumitIntegration
 from .sumit_request_budget import SumitRequestLimiter
+
+
+logger = logging.getLogger(__name__)
 
 
 class AgreementType(str, Enum):
@@ -179,6 +183,12 @@ def _jsonable(value):
     return value
 
 
+_UPDATABLE_FIELDS = frozenset({
+    "title", "description", "total_value", "billing_cycle", "end_date",
+    "auto_renew", "payment_terms_days", "notes",
+})
+
+
 def _agreement_from_dict(data: dict) -> "Agreement":
     d = dict(data)
     d["milestones"] = [AgreementMilestone(**m) for m in (d.get("milestones") or [])]
@@ -221,12 +231,22 @@ class AgreementCashFlowService:
             return
         for row in self.db.query(CashflowAgreement).filter(
                 CashflowAgreement.organization_id == self.organization_id).all():
-            ag = _agreement_from_dict(row.data)
+            try:
+                ag = _agreement_from_dict(row.data)
+            except Exception as exc:  # one poisoned row must not break the org
+                logger.error("skipping unparseable cashflow agreement id=%s org=%s reason=%s",
+                             getattr(row, "agreement_id", "?"), self.organization_id,
+                             type(exc).__name__)
+                continue
             self._agreements[ag.agreement_id] = ag
-        self._cash_flow_entries = [
-            _entry_from_dict(r.data) for r in self.db.query(CashflowEntry).filter(
-                CashflowEntry.organization_id == self.organization_id).all()
-        ]
+        self._cash_flow_entries = []
+        for r in self.db.query(CashflowEntry).filter(
+                CashflowEntry.organization_id == self.organization_id).all():
+            try:
+                self._cash_flow_entries.append(_entry_from_dict(r.data))
+            except Exception as exc:
+                logger.error("skipping unparseable cashflow entry id=%s org=%s reason=%s",
+                             getattr(r, "entry_id", "?"), self.organization_id, type(exc).__name__)
 
     def _save(self) -> None:
         """Write the full in-memory state back to the database (small per-org)."""
@@ -326,10 +346,23 @@ class AgreementCashFlowService:
         if not agreement:
             raise ValueError(f"הסכם {agreement_id} לא נמצא")
         
+        illegal = set(updates) - _UPDATABLE_FIELDS
+        if illegal:
+            raise ValueError(f"שדות שאינם ניתנים לעדכון: {sorted(illegal)}")
+        if "billing_cycle" in updates:
+            updates["billing_cycle"] = BillingCycle(updates["billing_cycle"])
+        if updates.get("end_date") is not None:
+            updates["end_date"] = (updates["end_date"].isoformat()
+                                   if isinstance(updates["end_date"], date) else str(updates["end_date"]))
         for key, value in updates.items():
-            if hasattr(agreement, key):
-                setattr(agreement, key, value)
-        
+            setattr(agreement, key, value)
+        if {"total_value", "billing_cycle", "end_date"} & set(updates):
+            agreement.billing_amount = self._calculate_billing_amount(
+                agreement.total_value, agreement.billing_cycle,
+                date.fromisoformat(agreement.start_date),
+                date.fromisoformat(agreement.end_date) if agreement.end_date else None,
+            )
+
         agreement.updated_at = datetime.now().isoformat()
         
         # עדכון תזרים

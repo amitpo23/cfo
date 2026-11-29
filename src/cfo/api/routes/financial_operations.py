@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Optional, List
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Header
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from ..dependencies import get_db, get_current_org_id, require_admin
@@ -130,6 +130,20 @@ class AgreementRequest(BaseModel):
     auto_renew: bool = False
     payment_terms_days: int = 30
     milestones: Optional[List[dict]] = None
+
+
+class AgreementUpdateRequest(BaseModel):
+    """Editable agreement fields only; identity, status and ledger totals are not."""
+    model_config = ConfigDict(extra="forbid")
+
+    title: Optional[str] = Field(None, min_length=1, max_length=300)
+    description: Optional[str] = Field(None, max_length=5000)
+    total_value: Optional[float] = Field(None, ge=0)
+    billing_cycle: Optional[BillingCycle] = None
+    end_date: Optional[date] = None
+    auto_renew: Optional[bool] = None
+    payment_terms_days: Optional[int] = Field(None, ge=0, le=365)
+    notes: Optional[str] = Field(None, max_length=5000)
 
 
 class CashFlowEntryRequest(BaseModel):
@@ -751,14 +765,14 @@ async def create_agreement(
 @router.put("/agreements/{agreement_id}")
 async def update_agreement(
     agreement_id: str,
-    updates: dict = Body(...),
+    updates: AgreementUpdateRequest,
     db: Session = Depends(get_db),
     org_id: int = Depends(get_current_org_id),
 ):
     """עדכון הסכם"""
     service = AgreementCashFlowService(db, organization_id=org_id)
     try:
-        return await service.update_agreement(agreement_id, **updates)
+        return await service.update_agreement(agreement_id, **updates.model_dump(exclude_unset=True))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
 

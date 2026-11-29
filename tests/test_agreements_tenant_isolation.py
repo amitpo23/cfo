@@ -138,3 +138,85 @@ def test_sync_uses_org_own_key_with_limiter(fresh_org, monkeypatch):
     asyncio.run(svc.sync_outstanding_invoices())
     assert seen["api_key"] == f"org-{org['org_id']}-key"
     assert seen["request_limiter"] is not None
+
+
+# ---------------- update hardening (mass assignment / poisoned rows) ----------------
+
+def _one(client, headers, title="T"):
+    return _create(client, headers, title)["agreement_id"]
+
+
+def test_update_rejects_unknown_field(client, fresh_org):
+    o = fresh_org()
+    ag = _one(client, o["headers"])
+    r = client.put(f"/api/financial/agreements/{ag}", json={"bogus": 1}, headers=o["headers"])
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize("field,value", [
+    ("agreement_id", "AGR-HACKED"), ("created_at", "2000-01-01"),
+    ("invoiced_total", 999999), ("paid_total", 999999), ("status", "cancelled"),
+    ("billing_amount", 1), ("customer_id", "OTHER"),
+])
+def test_update_rejects_protected_fields(client, fresh_org, field, value):
+    o = fresh_org()
+    ag = _one(client, o["headers"])
+    before = _ids(client, o["headers"])[ag]
+    r = client.put(f"/api/financial/agreements/{ag}", json={field: value}, headers=o["headers"])
+    assert r.status_code == 422
+    assert _ids(client, o["headers"])[ag] == before
+
+
+def test_update_invalid_enum_and_values_rejected_nothing_persisted(client, fresh_org):
+    o = fresh_org()
+    ag = _one(client, o["headers"])
+    before = _ids(client, o["headers"])[ag]
+    for bad in ({"billing_cycle": "fortnightly"}, {"total_value": -5},
+                {"end_date": "not-a-date"}, {"payment_terms_days": -1}):
+        r = client.put(f"/api/financial/agreements/{ag}", json=bad, headers=o["headers"])
+        assert r.status_code == 422, bad
+    assert _ids(client, o["headers"])[ag] == before
+
+
+def test_update_valid_fields_and_recompute(client, fresh_org):
+    o = fresh_org()
+    ag = _one(client, o["headers"])
+    r = client.put(f"/api/financial/agreements/{ag}",
+                   json={"title": "New", "billing_cycle": "quarterly", "total_value": 24000,
+                         "auto_renew": True}, headers=o["headers"])
+    assert r.status_code == 200, r.text
+    got = _ids(client, o["headers"])[ag]
+    assert got["title"] == "New" and got["billing_cycle"] == "quarterly"
+    assert got["agreement_id"] == ag
+
+
+def test_service_allowlist_defence_in_depth(fresh_org):
+    org = fresh_org()
+    from cfo.services.agreement_cashflow_service import AgreementType, BillingCycle
+
+    async def go():
+        svc = AgreementCashFlowService(SessionLocal(), organization_id=org["org_id"])
+        ag = await svc.create_agreement(
+            customer_id="X", customer_name="X", agreement_type=AgreementType.RETAINER,
+            title="t", total_value=1000, billing_cycle=BillingCycle.MONTHLY,
+            start_date=date(2026, 1, 1), end_date=date(2026, 6, 30))
+        for bad in ({"agreement_id": "Z"}, {"paid_total": 5}, {"status": "cancelled"},
+                    {"created_at": "x"}, {"nope": 1}):
+            with pytest.raises(ValueError):
+                await svc.update_agreement(ag.agreement_id, **bad)
+        with pytest.raises(ValueError):
+            await svc.update_agreement(ag.agreement_id, billing_cycle="garbage")
+        assert svc._agreements[ag.agreement_id].agreement_id == ag.agreement_id
+    asyncio.run(go())
+
+
+def test_corrupt_stored_row_does_not_break_others(client, fresh_org):
+    from cfo.models import CashflowAgreement
+    o = fresh_org()
+    good = _one(client, o["headers"], "good")
+    with SessionLocal() as db:
+        db.add(CashflowAgreement(organization_id=o["org_id"], agreement_id="AGR-BAD",
+                                 data={"agreement_id": "AGR-BAD", "billing_cycle": "garbage"}))
+        db.commit()
+    ids = _ids(client, o["headers"])
+    assert good in ids and "AGR-BAD" not in ids
