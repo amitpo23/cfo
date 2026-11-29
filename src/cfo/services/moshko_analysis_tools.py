@@ -15,7 +15,9 @@ with ``truncated`` / ``omitted_lines`` stated when lines are dropped.
 """
 from __future__ import annotations
 
+import re
 from datetime import date
+from itertools import islice
 from typing import Any
 
 from .dashboards.balance_sheet import build_balance_sheet
@@ -30,15 +32,25 @@ RATIO_SOURCE = f"{BALANCE_SOURCE} + {PERIOD_SOURCE}"
 _DATE_HINT = "YYYY-MM-DD"
 
 
+_ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
 class _InputError(ValueError):
     pass
+
+
+def _today() -> date:
+    """The tools' clock. Tests monkeypatch this; a model-supplied key never reaches it."""
+    return date.today()
 
 
 def _parse_date(value, field: str) -> date:
     if not value or not isinstance(value, str):
         raise _InputError(f"חסר תאריך: {field} (פורמט {_DATE_HINT}).")
     try:
-        return date.fromisoformat(value.strip())
+        if not _ISO_DATE.fullmatch(value):
+            raise ValueError(value)
+        return date.fromisoformat(value)
     except ValueError:
         raise _InputError(f"תאריך לא תקין ב-{field}: '{value}'. הפורמט הנדרש {_DATE_HINT}.") from None
 
@@ -48,12 +60,14 @@ def _check_range(grain, start: date, end: date) -> None:
         raise _InputError(f"grain חייב להיות אחד מ-{'/'.join(GRAINS)} (לא '{grain}').")
     if end < start:
         raise _InputError("תאריך הסיום קודם לתאריך ההתחלה.")
-    buckets = sum(1 for _ in iter_buckets(grain, start, end))
+    narrow = (f"הטווח כולל יותר מ-{MAX_BUCKETS} תקופות והמקסימום הוא {MAX_BUCKETS}. "
+              "יש לצמצם את הטווח או לבחור grain גדול יותר (quarter/year).")
+    try:
+        buckets = sum(1 for _ in islice(iter_buckets(grain, start, end), MAX_BUCKETS + 1))
+    except (ValueError, OverflowError):
+        raise _InputError(narrow) from None
     if buckets > MAX_BUCKETS:
-        raise _InputError(
-            f"הטווח כולל {buckets} תקופות והמקסימום הוא {MAX_BUCKETS}. "
-            "יש לצמצם את הטווח או לבחור grain גדול יותר (quarter/year)."
-        )
+        raise _InputError(narrow)
 
 
 def _error(message: str) -> dict:
@@ -140,19 +154,27 @@ def compact_balance_sheet(sheet: dict) -> dict:
     return out
 
 
-async def get_balance_sheet(db, org_id: int, *, as_of: str | None = None,
-                            _today: date | None = None, **_kwargs) -> dict:
+def _as_of_note(requested: date, sheet_as_of: str | None) -> str | None:
+    if sheet_as_of and sheet_as_of != requested.isoformat():
+        return f"המאזן הוא מייצוא פורטל לתאריך {sheet_as_of}, לא לתאריך המבוקש {requested.isoformat()}."
+    return None
+
+
+async def get_balance_sheet(db, org_id: int, *, as_of: str | None = None, **_kwargs) -> dict:
     try:
-        when = _parse_date(as_of, "as_of") if as_of else (_today or date.today())
+        when = _parse_date(as_of, "as_of") if as_of else _today()
     except _InputError as exc:
         return _error(str(exc))
     sheet = build_balance_sheet(db, org_id, when)
     out = compact_balance_sheet(sheet)
     out["source"] = BALANCE_SOURCE
     out["requested_as_of"] = when.isoformat()
-    if out.get("as_of") is None and out.get("status") != "compared":
-        # The payload carries no date of its own (unknown state): say what was asked.
+    if out.get("status") == "unknown" and out.get("as_of") is None:
+        # No sheet exists, so there is no date of its own: say what was asked.
         out["as_of"] = when.isoformat()
+    note = _as_of_note(when, out.get("as_of")) if out.get("status") != "compared" else None
+    if note:
+        out["as_of_note_he"] = note
     return out
 
 
@@ -211,19 +233,22 @@ def compact_period_payload(payload: dict) -> dict:
         "profit_claim": payload.get("profit_claim"),
         "dashboard_slug": payload.get("dashboard_slug"),
         "note_he": payload.get("note_he"),
-        "omitted_sections": ["profit", "periods[].budget.month_context", "periods[].bank.lines"],
+        "omitted_sections": [
+            "profit", "periods[].budget.month_context", "periods[].budget.ahead",
+            "periods[].bank.lines", "figures[].source", "figures[].as_of",
+        ],
     }
 
 
 async def compare_periods(db, org_id: int, *, start: str | None = None, end: str | None = None,
-                          grain: str | None = None, _today: date | None = None, **_kwargs) -> dict:
+                          grain: str | None = None, **_kwargs) -> dict:
     try:
         lo = _parse_date(start, "start")
         hi = _parse_date(end, "end")
         _check_range(grain, lo, hi)
     except _InputError as exc:
         return _error(str(exc))
-    payload = period_payload(db, org_id, grain=grain, start=lo, end=hi, as_of=_today)
+    payload = period_payload(db, org_id, grain=grain, start=lo, end=hi, as_of=_today())
     return compact_period_payload(payload)
 
 
@@ -261,13 +286,18 @@ def _balance_ratios(sheet: dict, as_of: str) -> dict:
                  "יש להסביר את ההפרש לפני חישוב יחס.")
     elif status == "unknown":
         block = sheet.get("message") or "המאזן לא ידוע לתאריך הזה."
+    elif status != "ready":
+        block = sheet.get("message") or "המאזן חלקי ולכן היחס לא ידוע. חסר אינו אפס."
+    elif sheet.get("balanced") is False:
+        block = sheet.get("message") or "המאזן אינו מאוזן ולכן אי אפשר להסתמך על היחס."
     liabilities = (sheet.get("liabilities") or {}).get("total")
     equity = (sheet.get("equity") or {}).get("total")
-    note = "ההון העצמי שלילי." if isinstance(equity, (int, float)) and equity < 0 else None
+    if block is None and isinstance(equity, (int, float)) and equity < 0:
+        block = "ההון העצמי שלילי — יחס חוב להון אינו בר-פירוש"
     source = sheet.get("basis") or BALANCE_SOURCE
     debt = _ratio(
         "יחס חוב להון", "התחייבויות", "הון עצמי", liabilities, equity,
-        source=source, as_of=as_of, reason_if_unknown=block, note_he=note,
+        source=source, as_of=as_of, reason_if_unknown=block,
     )
     current = _ratio(
         "יחס שוטף", "נכסים שוטפים", "התחייבויות שוטפות", None, None,
@@ -287,7 +317,6 @@ def _period_ratios(payload: dict) -> dict:
         block = claim.get("reason_he") or "אי אפשר לטעון רווח כרגע."
     elif net.get("amount") is None:
         block = net.get("missing_label") or revenue.get("missing_label")
-    as_of = revenue.get("as_of") or payload.get("end")
     margin = _ratio(
         "שולי רווח נקי (לפני מס, נטו ממע\"מ, מצד הספרים)", "רווח בספרים", "הכנסות בספרים",
         net.get("amount"), revenue.get("amount"),
@@ -303,22 +332,32 @@ def _period_ratios(payload: dict) -> dict:
 
 
 async def get_financial_ratios(db, org_id: int, *, as_of: str | None = None, start: str | None = None,
-                               end: str | None = None, grain: str | None = None,
-                               _today: date | None = None, **_kwargs) -> dict:
+                               end: str | None = None, grain: str | None = None, **_kwargs) -> dict:
     try:
-        when = _parse_date(as_of, "as_of") if as_of else (_today or date.today())
+        when = _parse_date(as_of, "as_of") if as_of else _today()
         lo = _parse_date(start, "start") if start else date(when.year, 1, 1)
         hi = _parse_date(end, "end") if end else when
+        if not end and lo > hi:
+            raise _InputError(
+                f"start ({lo.isoformat()}) מאוחר מ-as_of ({when.isoformat()}), שהוא ברירת המחדל של end. "
+                "יש לציין end או להקדים את start."
+            )
         use_grain = grain or "month"
         _check_range(use_grain, lo, hi)
     except _InputError as exc:
         return _error(str(exc))
     sheet = build_balance_sheet(db, org_id, when)
-    payload = period_payload(db, org_id, grain=use_grain, start=lo, end=hi, as_of=_today)
-    ratios = {**_balance_ratios(sheet, when.isoformat()), **_period_ratios(payload)}
+    payload = period_payload(db, org_id, grain=use_grain, start=lo, end=hi, as_of=_today())
+    sheet_as_of = sheet.get("as_of") or when.isoformat()
+    ratios = {**_balance_ratios(sheet, sheet_as_of), **_period_ratios(payload)}
+    note = _as_of_note(when, sheet.get("as_of")) if sheet.get("status") != "compared" else None
+    extra = {"as_of_note_he": note} if note else {}
     return {
+        **extra,
         "source": RATIO_SOURCE,
-        "as_of": when.isoformat(),
+        "as_of": sheet_as_of,
+        "requested_as_of": when.isoformat(),
+        "balance_sheet_as_of": sheet_as_of,
         "period": {"start": lo.isoformat(), "end": hi.isoformat(), "grain": use_grain},
         "provider_calls": 0,
         "balance_sheet_status": sheet.get("status"),

@@ -23,8 +23,13 @@ TODAY = date(2026, 11, 29)
 NEW_TOOLS = ("get_balance_sheet", "compare_periods", "get_financial_ratios")
 
 
+@pytest.fixture(autouse=True)
+def _fixed_clock(monkeypatch):
+    from cfo.services import moshko_analysis_tools as mod
+    monkeypatch.setattr(mod, "_today", lambda: TODAY)
+
+
 def _run(name, org_id, **kwargs):
-    kwargs.setdefault("_today", TODAY)
     with SessionLocal() as db:
         return asyncio.run(TOOLS[name].fn(db, org_id, **kwargs))
 
@@ -94,12 +99,15 @@ def test_balance_sheet_totals_equal_build_balance_sheet(fresh_org):
     result = _run("get_balance_sheet", org_id, as_of="2026-03-31")
     assert result["provider_calls"] == 0
     assert result["source"]
-    assert result["status"] == raw["status"] == "ready" or result["status"] == raw["status"]
+    assert raw["status"] != "unknown"
+    assert result["status"] == raw["status"]
     assert result["balanced"] == raw["balanced"]
     for section in ("assets", "liabilities", "equity"):
         assert result[section]["total"] == raw[section]["total"]
         assert result[section]["status"] == raw[section]["status"]
     assert result["assets"]["total"] is not None
+    assert result["liabilities"]["total"] is not None
+    assert result["equity"]["total"] is not None
     assert result["as_of"] == raw["as_of"] == "2026-03-31"
     assert result["equity"]["retained_earnings"] == raw["equity"]["retained_earnings"]
 
@@ -281,6 +289,9 @@ def test_ratios_derive_only_from_the_two_wrapped_functions(fresh_org):
                             end=date(2026, 1, 31), as_of=TODAY)
     assert result["provider_calls"] == 0
     assert result["as_of"] == "2026-03-31"
+    assert bs["liabilities"]["total"] is not None and bs["equity"]["total"] not in (None, 0)
+    assert bs["status"] == "ready" and bs["balanced"] is not False
+    assert pp["totals"]["books"]["revenue"]["amount"] and pp["totals"]["books"]["net"]["amount"] is not None
     de = result["ratios"]["debt_to_equity"]
     assert de["numerator"]["amount"] == bs["liabilities"]["total"]
     assert de["denominator"]["amount"] == bs["equity"]["total"]
@@ -365,3 +376,112 @@ def test_ratios_bad_inputs_are_explicit_errors(fresh_org):
     assert "error" in _run("get_financial_ratios", org_id, as_of="x", start="2026-01-01", end="2026-03-31")
     assert "error" in _run("get_financial_ratios", org_id, as_of="2026-03-31", start="2020-01-01",
                            end="2026-12-31", grain="month")
+
+
+# ---- review fixes ---------------------------------------------------------
+
+def _fake_sheet(status="ready", as_of="2026-03-31", balanced=True, liabilities=100.0, equity=50.0,
+                basis="b", message="הודעה"):
+    section = lambda total: {"status": "ready", "total": total, "source": "s", "source_label": "s",
+                             "synced_at": None, "lines": []}
+    return {"status": status, "presentation": "single", "basis": basis, "basis_label": basis,
+            "as_of": as_of, "synced_at": None, "provider_calls": 0, "balanced": balanced,
+            "message": message, "disclaimer": None, "assets": section(150.0),
+            "liabilities": section(liabilities),
+            "equity": {**section(equity), "opening_equity": equity, "retained_earnings": 0.0},
+            "unclassified": {"amount": None, "row_count": None, "lines": []}, "unmapped": [],
+            "difference": None}
+
+
+def _patch_sheet(monkeypatch, sheet):
+    from cfo.services import moshko_analysis_tools as mod
+    monkeypatch.setattr(mod, "build_balance_sheet", lambda db, org, as_of: sheet)
+
+
+def test_portal_only_sheet_keeps_its_own_date_and_says_so(fresh_org, monkeypatch):
+    org_id = fresh_org()["org_id"]
+    _patch_sheet(monkeypatch, _fake_sheet(as_of="2026-02-28", basis="sumit_portal_export"))
+    result = _run("get_balance_sheet", org_id, as_of="2026-03-31")
+    assert result["as_of"] == "2026-02-28"
+    assert result["requested_as_of"] == "2026-03-31"
+    assert "2026-02-28" in result["as_of_note_he"]
+    ratios = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+                  start="2026-01-01", end="2026-01-31")
+    assert ratios["requested_as_of"] == "2026-03-31"
+    assert ratios["balance_sheet_as_of"] == "2026-02-28"
+    assert ratios["ratios"]["debt_to_equity"]["as_of"] == "2026-02-28"
+    assert "2026-02-28" in ratios["as_of_note_he"]
+
+
+def test_unknown_sheet_backfills_the_requested_date_only(fresh_org):
+    org_id = fresh_org()["org_id"]
+    result = _run("get_balance_sheet", org_id, as_of="2026-03-31")
+    assert result["status"] == "unknown"
+    assert result["as_of"] == "2026-03-31"
+    assert "as_of_note_he" not in result
+
+
+def test_debt_to_equity_is_null_on_a_partial_sheet(fresh_org, monkeypatch):
+    org_id = fresh_org()["org_id"]
+    _patch_sheet(monkeypatch, _fake_sheet(status="partial", message="חלק מהמאזן לא ידוע."))
+    de = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+              start="2026-01-01", end="2026-01-31")["ratios"]["debt_to_equity"]
+    assert de["value"] is None
+    assert "חלק מהמאזן לא ידוע" in de["reason_he"]
+
+
+def test_debt_to_equity_is_null_on_an_unbalanced_sheet(fresh_org, monkeypatch):
+    org_id = fresh_org()["org_id"]
+    _patch_sheet(monkeypatch, _fake_sheet(balanced=False))
+    de = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+              start="2026-01-01", end="2026-01-31")["ratios"]["debt_to_equity"]
+    assert de["value"] is None and de["reason_he"]
+
+
+def test_negative_equity_gives_null_with_inputs_kept(fresh_org, monkeypatch):
+    org_id = fresh_org()["org_id"]
+    _patch_sheet(monkeypatch, _fake_sheet(equity=-40.0))
+    de = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+              start="2026-01-01", end="2026-01-31")["ratios"]["debt_to_equity"]
+    assert de["value"] is None
+    assert de["reason_he"] == "ההון העצמי שלילי — יחס חוב להון אינו בר-פירוש"
+    assert de["numerator"]["amount"] == 100.0
+    assert de["denominator"]["amount"] == -40.0
+
+
+def test_a_model_supplied_today_is_ignored(fresh_org):
+    org_id = fresh_org()["org_id"]
+    result = _run("compare_periods", org_id, start="2026-01-01", end="2026-01-31",
+                  grain="month", _today=date(2020, 1, 1))
+    assert result["as_of"] == TODAY.isoformat()
+
+
+@pytest.mark.parametrize("value", ["20260331", "2026-3-31", "2026-03-31T00:00", " 2026-03-31"])
+def test_compact_and_loose_date_forms_are_rejected(fresh_org, value):
+    org_id = fresh_org()["org_id"]
+    assert "error" in _run("get_balance_sheet", org_id, as_of=value)
+    assert "error" in _run("compare_periods", org_id, start=value, end="2026-03-31", grain="month")
+
+
+@pytest.mark.parametrize("grain", ["month", "quarter", "year"])
+def test_overflow_dates_return_a_clean_error(fresh_org, grain):
+    org_id = fresh_org()["org_id"]
+    result = _run("compare_periods", org_id, start="9999-01-01", end="9999-12-31", grain=grain)
+    assert "error" in result or len(result["periods"]) <= 24
+    far = _run("compare_periods", org_id, start="0001-01-01", end="9999-12-31", grain=grain)
+    assert "error" in far
+
+
+def test_ratios_start_after_defaulted_end_has_a_specific_error(fresh_org):
+    org_id = fresh_org()["org_id"]
+    result = _run("get_financial_ratios", org_id, as_of="2026-03-31", start="2026-06-01")
+    assert "error" in result
+    assert "as_of" in result["error"]
+
+
+def test_omitted_sections_name_the_dropped_detail(fresh_org):
+    org_id = fresh_org()["org_id"]
+    result = _run("compare_periods", org_id, start="2026-01-01", end="2026-01-31", grain="month")
+    omitted = " ".join(result["omitted_sections"])
+    for part in ("budget.ahead", "source", "as_of"):
+        assert part in omitted
