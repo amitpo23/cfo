@@ -1059,6 +1059,24 @@ async def _get_trial_balance(db, org_id: int, *, start: str | None = None,
     return payload
 
 
+async def _get_balance_sheet(db, org_id: int, **kwargs) -> dict:
+    """מאזן — אותה קריאה (`build_balance_sheet`) שמסך המאזן קורא. תחום ומקוצר."""
+    from .moshko_analysis_tools import get_balance_sheet
+    return await get_balance_sheet(db, org_id, **kwargs)
+
+
+async def _compare_periods(db, org_id: int, **kwargs) -> dict:
+    """השוואת תקופות — אותו `period_payload` שמאחורי /pnl, /budget, /cashflow."""
+    from .moshko_analysis_tools import compare_periods
+    return await compare_periods(db, org_id, **kwargs)
+
+
+async def _get_financial_ratios(db, org_id: int, **kwargs) -> dict:
+    """יחסים פיננסיים — נגזרים רק מהמאזן ומ-`period_payload`."""
+    from .moshko_analysis_tools import get_financial_ratios
+    return await get_financial_ratios(db, org_id, **kwargs)
+
+
 async def _get_open_batches(db, org_id: int, **_kwargs) -> dict:
     """מנות פתוחות — **SUMIT אינה חושפת קריאת מנות בשום הרשאה.**
 
@@ -3962,6 +3980,65 @@ TOOLS: dict[str, ChatTool] = {
         },
         category="read",
         fn=_get_trial_balance,
+    ),
+    "get_balance_sheet": ChatTool(
+        name="get_balance_sheet",
+        description=(
+            "מאזן לתאריך (נכסים, התחייבויות, הון) — אותו מאזן שמוצג במסך המאזן. "
+            "מחזיר סכומי סעיפים ועד 10 שורות מובילות לסעיף (עם omitted_lines אם קוצר). "
+            "status=unknown או total=null פירושו לא ידוע, לא אפס; status=compared "
+            "מציג פורטל מול ספרים עם הפרש. אין קריאה לספק."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "as_of": {"type": "string", "description": "תאריך המאזן YYYY-MM-DD (ברירת מחדל: היום)"},
+            },
+        },
+        category="read",
+        fn=_get_balance_sheet,
+    ),
+    "compare_periods": ChatTool(
+        name="compare_periods",
+        description=(
+            "השוואת תקופות: בנק מול ספרים מול תקציב, לכל חודש/רבעון/שנה — לשאלות "
+            "'כמה לפי חודשים', 'השווה תקופות', 'תקציב מול ביצוע', 'בנק מול ספרים'. "
+            "אותו payload של מסכי /pnl /budget /cashflow. מצב רווח חסום "
+            "(profit_claim.allowed=false) או missing_label מועבר כמות שהוא: חסר אינו אפס. "
+            "עד 24 תקופות; מעבר לכך יש לצמצם טווח. אין קריאה לספק."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "start": {"type": "string", "description": "תאריך התחלה YYYY-MM-DD"},
+                "end": {"type": "string", "description": "תאריך סיום YYYY-MM-DD"},
+                "grain": {"type": "string", "enum": ["month", "quarter", "year"],
+                          "description": "רזולוציה: month/quarter/year"},
+            },
+            "required": ["start", "end", "grain"],
+        },
+        category="read",
+        fn=_compare_periods,
+    ),
+    "get_financial_ratios": ChatTool(
+        name="get_financial_ratios",
+        description=(
+            "יחסים פיננסיים (חוב להון, שולי רווח נקי, יחס שוטף, שולי גולמי) הנגזרים "
+            "רק מהמאזן ומהדוח התקופתי שבמסכים. לכל יחס: מונה, מכנה, מקור ותאריך. "
+            "נתון חסר/חסום/מכנה אפס מחזיר value=null עם reason_he, לעולם לא 0. "
+            "אין קריאה לספק."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "as_of": {"type": "string", "description": "תאריך המאזן YYYY-MM-DD (ברירת מחדל: היום)"},
+                "start": {"type": "string", "description": "תחילת התקופה YYYY-MM-DD (ברירת מחדל: 1 בינואר)"},
+                "end": {"type": "string", "description": "סוף התקופה YYYY-MM-DD (ברירת מחדל: as_of)"},
+                "grain": {"type": "string", "enum": ["month", "quarter", "year"]},
+            },
+        },
+        category="read",
+        fn=_get_financial_ratios,
     ),
     "get_open_batches": ChatTool(
         name="get_open_batches",
