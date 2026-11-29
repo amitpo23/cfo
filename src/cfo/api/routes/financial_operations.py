@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Optional, List
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Header
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
 from ..dependencies import get_db, get_current_org_id, require_admin
@@ -20,9 +20,11 @@ from ...services.payment_request_service import (
     PaymentRequestService, PaymentRequestStatus, PaymentMethod, RecurringFrequency
 )
 from ...services.agreement_cashflow_service import (
-    AgreementCashFlowService, AgreementType, AgreementStatus, BillingCycle, CashFlowType
+    AgreementCashFlowService, AgreementNotFoundError, ProviderAccessDisabledError,
+    InvoiceSyncError, AgreementType, AgreementStatus, BillingCycle, CashFlowType
 )
 
+from ...services.sumit_request_budget import SumitRequestBudgetError
 from ..approved_actions import approved_provider_action, require_durable_adapter
 
 router = APIRouter(prefix="/financial", tags=["Financial Operations"])
@@ -144,6 +146,15 @@ class AgreementUpdateRequest(BaseModel):
     auto_renew: Optional[bool] = None
     payment_terms_days: Optional[int] = Field(None, ge=0, le=365)
     notes: Optional[str] = Field(None, max_length=5000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_null_for_required(cls, data):
+        if isinstance(data, dict):
+            bad = [k for k, v in data.items() if v is None and k not in ("end_date", "notes")]
+            if bad:
+                raise ValueError(f"null not allowed for: {sorted(bad)}")
+        return data
 
 
 class CashFlowEntryRequest(BaseModel):
@@ -773,8 +784,10 @@ async def update_agreement(
     service = AgreementCashFlowService(db, organization_id=org_id)
     try:
         return await service.update_agreement(agreement_id, **updates.model_dump(exclude_unset=True))
-    except ValueError as exc:
+    except AgreementNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @router.delete("/agreements/{agreement_id}")
@@ -788,8 +801,10 @@ async def cancel_agreement(
     service = AgreementCashFlowService(db, organization_id=org_id)
     try:
         return await service.cancel_agreement(agreement_id, reason)
-    except ValueError as exc:
+    except AgreementNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @router.get("/agreements")
@@ -825,10 +840,18 @@ async def get_agreement_revenue_summary(
 async def sync_outstanding_invoices(
     db: Session = Depends(get_db),
     org_id: int = Depends(get_current_org_id),
+    _actor=Depends(require_admin),
 ):
     """סנכרון חשבוניות פתוחות"""
     service = AgreementCashFlowService(db, organization_id=org_id)
-    return await service.sync_outstanding_invoices()
+    try:
+        return await service.sync_outstanding_invoices()
+    except ProviderAccessDisabledError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except SumitRequestBudgetError as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
+    except InvoiceSyncError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @router.post("/cashflow/expenses")

@@ -134,6 +134,8 @@ def test_sync_uses_org_own_key_with_limiter(fresh_org, monkeypatch):
         async def list_documents(self, **k): return []
 
     monkeypatch.setattr(mod, "SumitIntegration", Fake)
+    monkeypatch.setattr("cfo.services.sumit_request_budget.claim_daily_sync_run", lambda *a, **k: None)
+    monkeypatch.setattr("cfo.api.routes.cron._daily_budget_gate", lambda *a, **k: None)
     svc = AgreementCashFlowService(SessionLocal(), organization_id=org["org_id"])
     asyncio.run(svc.sync_outstanding_invoices())
     assert seen["api_key"] == f"org-{org['org_id']}-key"
@@ -242,3 +244,182 @@ def test_corrupt_rows_survive_subsequent_saves(client, fresh_org):
         assert db.query(CashflowAgreement).filter_by(organization_id=o["org_id"], agreement_id=good).count() == 1
         assert db.query(CashflowAgreement).filter_by(organization_id=other["org_id"]).count() == 1
     assert _ids(client, o["headers"])[good]["title"] == "good2"
+
+
+# ---------------- sync gates, error handling, dedupe, null/404 semantics ----------------
+
+class _Doc:
+    def __init__(self, i):
+        self.document_id = f"D{i}"; self.document_number = str(i)
+        self.customer_name = "c"; self.date = date.today().isoformat()
+        self.total = 100.0; self.balance = 100.0; self.currency = "ILS"
+
+
+def _patch_sumit(monkeypatch, docs=(), built=None, fail=None):
+    import cfo.services.agreement_cashflow_service as mod
+    monkeypatch.setattr("cfo.services.sumit_credentials.resolve_sumit_credentials",
+                        lambda db, oid: {"api_key": "k", "company_id": "1"})
+
+    class Fake:
+        def __init__(self, **k):
+            if built is not None:
+                built.append(k)
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def list_documents(self, **k):
+            if fail:
+                raise fail
+            return list(docs)
+    monkeypatch.setattr(mod, "SumitIntegration", Fake)
+    # neutralise the durable gates unless a test overrides them
+    monkeypatch.setattr("cfo.services.sumit_request_budget.claim_daily_sync_run",
+                        lambda *a, **k: None)
+    monkeypatch.setattr("cfo.api.routes.cron._daily_budget_gate", lambda *a, **k: None)
+
+
+def _import_only(org_id):
+    from cfo.models import Organization
+    with SessionLocal() as db:
+        o = db.get(Organization, org_id)
+        o.settings = {"mode": "import_only", "provider_calls_allowed": False}
+        db.commit()
+
+
+def test_sync_refused_for_import_only_org_before_credentials(client, fresh_org, monkeypatch):
+    org = fresh_org(); _import_only(org["org_id"])
+    looked = []
+    built = []
+    _patch_sumit(monkeypatch, built=built)
+    monkeypatch.setattr("cfo.services.sumit_credentials.resolve_sumit_credentials",
+                        lambda db, oid: looked.append(oid) or {"api_key": "k"})
+    r = client.post("/api/financial/cashflow/sync-invoices", headers=org["headers"])
+    assert r.status_code == 403
+    assert looked == [] and built == []
+
+
+def test_sync_second_call_refused_by_daily_gate(client, fresh_org, monkeypatch):
+    org = fresh_org()
+    built = []
+    _patch_sumit(monkeypatch, docs=[_Doc(1)], built=built)
+    from cfo.services.sumit_request_budget import SumitRequestBudgetExceeded
+    calls = {"n": 0}
+
+    def claim(*a, **k):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise SumitRequestBudgetExceeded("daily")
+    monkeypatch.setattr("cfo.services.sumit_request_budget.claim_daily_sync_run", claim)
+    assert client.post("/api/financial/cashflow/sync-invoices", headers=org["headers"]).status_code == 200
+    r = client.post("/api/financial/cashflow/sync-invoices", headers=org["headers"])
+    assert r.status_code == 429
+    assert len(built) == 1
+
+
+def test_sync_refused_by_checkpoint_gate(client, fresh_org, monkeypatch):
+    org = fresh_org(); built = []
+    _patch_sumit(monkeypatch, built=built)
+    monkeypatch.setattr("cfo.api.routes.cron._daily_budget_gate",
+                        lambda *a, **k: {"skipped": "daily_budget"})
+    r = client.post("/api/financial/cashflow/sync-invoices", headers=org["headers"])
+    assert r.status_code == 429 and built == []
+
+
+def test_sync_unexpected_error_not_swallowed(client, fresh_org, monkeypatch):
+    org = fresh_org()
+    _patch_sumit(monkeypatch, fail=RuntimeError("boom"))
+    r = client.post("/api/financial/cashflow/sync-invoices", headers=org["headers"])
+    assert r.status_code == 502
+
+
+def test_sync_budget_error_propagates_as_429(client, fresh_org, monkeypatch):
+    org = fresh_org()
+    from cfo.services.sumit_request_budget import SumitRequestBudgetExceeded
+    _patch_sumit(monkeypatch, fail=SumitRequestBudgetExceeded("limiter"))
+    r = client.post("/api/financial/cashflow/sync-invoices", headers=org["headers"])
+    assert r.status_code == 429
+
+
+def test_sync_dedupes_by_document_id(fresh_org, monkeypatch):
+    org = fresh_org()
+    _patch_sumit(monkeypatch, docs=[_Doc(1), _Doc(2)])
+    svc = AgreementCashFlowService(SessionLocal(), organization_id=org["org_id"])
+    asyncio.run(svc.sync_outstanding_invoices())
+    svc2 = AgreementCashFlowService(SessionLocal(), organization_id=org["org_id"])
+    asyncio.run(svc2.sync_outstanding_invoices())
+    svc3 = AgreementCashFlowService(SessionLocal(), organization_id=org["org_id"])
+    inv = [e for e in svc3._cash_flow_entries if e.source == "sumit_invoice"]
+    assert sorted(e.source_id for e in inv) == ["D1", "D2"]
+
+
+@pytest.mark.parametrize("field", ["title", "total_value", "billing_cycle", "auto_renew",
+                                   "payment_terms_days", "description"])
+def test_update_rejects_null_for_non_nullable(client, fresh_org, field):
+    o = fresh_org(); ag = _one(client, o["headers"])
+    r = client.put(f"/api/financial/agreements/{ag}", json={field: None}, headers=o["headers"])
+    assert r.status_code == 422
+
+
+def test_update_not_found_404_validation_422(client, fresh_org):
+    o = fresh_org(); ag = _one(client, o["headers"])
+    assert client.put("/api/financial/agreements/AGR-NOPE", json={"title": "x"},
+                      headers=o["headers"]).status_code == 404
+    assert client.delete("/api/financial/agreements/AGR-NOPE", headers=o["headers"]).status_code == 404
+    # end_date before start_date is a validation error, not a 404
+    r = client.put(f"/api/financial/agreements/{ag}", json={"end_date": "2020-01-01"},
+                   headers=o["headers"])
+    assert r.status_code == 422
+
+
+def test_service_raises_distinct_not_found(fresh_org):
+    from cfo.services.agreement_cashflow_service import AgreementNotFoundError
+    org = fresh_org()
+    svc = AgreementCashFlowService(SessionLocal(), organization_id=org["org_id"])
+    with pytest.raises(AgreementNotFoundError):
+        asyncio.run(svc.update_agreement("AGR-X", title="t"))
+    with pytest.raises(AgreementNotFoundError):
+        asyncio.run(svc.cancel_agreement("AGR-X"))
+
+
+# ---------------- sync route: admin only, claim taken last ----------------
+
+def _demote(org_id):
+    from cfo.models import User, UserRole
+    from cfo.services import membership_service
+    with SessionLocal() as db:
+        u = db.query(User).filter(User.organization_id == org_id).first()
+        membership_service.grant(db, organization_id=org_id, user_id=u.id,
+                                 role=UserRole.USER, granted_by_user_id=u.id)
+        u.role = UserRole.USER
+        db.commit()
+
+
+def test_sync_requires_admin_and_takes_no_claim(client, fresh_org, monkeypatch):
+    org = fresh_org()
+    built, claims = [], []
+    _patch_sumit(monkeypatch, docs=[_Doc(1)], built=built)
+    monkeypatch.setattr("cfo.services.sumit_request_budget.claim_daily_sync_run",
+                        lambda *a, **k: claims.append(1))
+    _demote(org["org_id"])
+    r = client.post("/api/financial/cashflow/sync-invoices", headers=org["headers"])
+    assert r.status_code == 403
+    assert claims == [] and built == []
+
+
+def test_sync_admin_allowed_and_claim_only_after_cheap_refusals(client, fresh_org, monkeypatch):
+    claims = []
+    # Admin, no credentials -> refused (400) without burning the daily claim.
+    org = fresh_org()
+    monkeypatch.setattr("cfo.services.sumit_request_budget.claim_daily_sync_run",
+                        lambda *a, **k: claims.append(1))
+    assert client.post("/api/financial/cashflow/sync-invoices", headers=org["headers"]).status_code == 400
+    # Import-only -> refused without a claim.
+    imp = fresh_org(); _import_only(imp["org_id"])
+    assert client.post("/api/financial/cashflow/sync-invoices", headers=imp["headers"]).status_code == 403
+    assert claims == []
+    # Admin with credentials -> allowed, exactly one claim.
+    ok = fresh_org()
+    _patch_sumit(monkeypatch, docs=[_Doc(1)])
+    monkeypatch.setattr("cfo.services.sumit_request_budget.claim_daily_sync_run",
+                        lambda *a, **k: claims.append(1))
+    assert client.post("/api/financial/cashflow/sync-invoices", headers=ok["headers"]).status_code == 200
+    assert claims == [1]
