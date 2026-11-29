@@ -4026,6 +4026,9 @@ TOOLS: dict[str, ChatTool] = {
         description=(
             "יחסים פיננסיים (חוב להון, שולי רווח נקי, יחס שוטף, שולי גולמי) הנגזרים "
             "רק מהמאזן ומהדוח התקופתי שבמסכים. לכל יחס: מונה, מכנה, מקור ותאריך. "
+            "רק חוב להון ושולי רווח נקי יכולים להניב מספר; current_ratio ו-gross_margin "
+            "יוחזרו null עם סיבה עד שמערכת החשבונות תבדיל שוטף/לא שוטף ועלות מכר. "
+            "ברירת המחדל לתקופה אחת: year באותה שנה, אחרת quarter. "
             "נתון חסר/חסום/מכנה אפס מחזיר value=null עם reason_he, לעולם לא 0. "
             "אין קריאה לספק."
         ),
@@ -4035,7 +4038,8 @@ TOOLS: dict[str, ChatTool] = {
                 "as_of": {"type": "string", "description": "תאריך המאזן YYYY-MM-DD (ברירת מחדל: היום)"},
                 "start": {"type": "string", "description": "תחילת התקופה YYYY-MM-DD (ברירת מחדל: 1 בינואר)"},
                 "end": {"type": "string", "description": "סוף התקופה YYYY-MM-DD (ברירת מחדל: as_of)"},
-                "grain": {"type": "string", "enum": ["month", "quarter", "year"]},
+                "grain": {"type": "string", "enum": ["month", "quarter", "year"],
+                          "description": "ברירת מחדל: year באותה שנה, אחרת quarter"},
             },
         },
         category="read",

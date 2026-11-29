@@ -485,3 +485,61 @@ def test_omitted_sections_name_the_dropped_detail(fresh_org):
     omitted = " ".join(result["omitted_sections"])
     for part in ("budget.ahead", "source", "as_of"):
         assert part in omitted
+
+
+# ---- default grain --------------------------------------------------------
+
+def _seed_march_docs(org_id):
+    with SessionLocal() as db:
+        db.add(Invoice(
+            organization_id=org_id, invoice_number="AN-3",
+            issue_date=date(2026, 3, 10), due_date=date(2026, 4, 10),
+            subtotal=Decimal("500"), tax=Decimal("90"), total=Decimal("590"),
+            paid_amount=0, balance=Decimal("590"), status=InvoiceStatus.SENT))
+        db.add(Bill(
+            organization_id=org_id, bill_number="AN-B3",
+            issue_date=date(2026, 3, 12), due_date=date(2026, 4, 12),
+            subtotal=Decimal("100"), tax=Decimal("18"), total=Decimal("118"),
+            paid_amount=0, balance=Decimal("118"), status=BillStatus.APPROVED))
+        db.commit()
+
+
+def test_default_grain_is_year_within_one_calendar_year(fresh_org):
+    org_id = fresh_org()["org_id"]
+    _seed_books(org_id)       # January
+    _seed_march_docs(org_id)  # March, nothing in February
+    result = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+                  start="2026-01-01", end="2026-03-31")
+    with SessionLocal() as db:
+        pp = period_payload(db, org_id, grain="year", start=date(2026, 1, 1),
+                            end=date(2026, 3, 31), as_of=TODAY)
+    books = pp["totals"]["books"]
+    assert result["period"]["grain"] == "year"
+    nm = result["ratios"]["net_margin"]
+    assert books["net"]["amount"] is not None
+    assert nm["value"] == round(books["net"]["amount"] / books["revenue"]["amount"], 4)
+
+
+def test_default_grain_is_quarter_across_calendar_years(fresh_org):
+    org_id = fresh_org()["org_id"]
+    result = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+                  start="2025-10-01", end="2026-03-31")
+    assert result["period"]["grain"] == "quarter"
+
+
+def test_explicit_month_grain_stays_null_with_the_upstream_reason(fresh_org):
+    org_id = fresh_org()["org_id"]
+    _seed_books(org_id)
+    _seed_march_docs(org_id)
+    result = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+                  start="2026-01-01", end="2026-03-31", grain="month")
+    assert result["period"]["grain"] == "month"
+    nm = result["ratios"]["net_margin"]
+    assert nm["value"] is None
+    assert nm["reason_he"]
+
+
+def test_ratios_description_says_which_ratios_can_have_numbers():
+    description = TOOLS["get_financial_ratios"].description
+    assert "current_ratio" in description and "gross_margin" in description
+    assert "חוב להון" in description and "שולי רווח נקי" in description

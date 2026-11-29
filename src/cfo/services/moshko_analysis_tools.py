@@ -342,7 +342,9 @@ async def get_financial_ratios(db, org_id: int, *, as_of: str | None = None, sta
                 f"start ({lo.isoformat()}) מאוחר מ-as_of ({when.isoformat()}), שהוא ברירת המחדל של end. "
                 "יש לציין end או להקדים את start."
             )
-        use_grain = grain or "month"
+        # One bucket by default: a month with no book documents makes the whole-range
+        # books total unknown upstream, and the yearly screen view shows a number.
+        use_grain = grain or ("year" if lo.year == hi.year else "quarter")
         _check_range(use_grain, lo, hi)
     except _InputError as exc:
         return _error(str(exc))
