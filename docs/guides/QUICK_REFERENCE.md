@@ -310,7 +310,6 @@ DELETE /api/crm/entities/{id}
 ### Communications
 ```bash
 POST   /api/communications/sms/send
-POST   /api/communications/tickets
 ```
 
 ## Common Patterns
