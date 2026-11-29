@@ -192,9 +192,9 @@
 - אפשר לכבות כלים בודדים מתפריט "Search and tools".
 - ההנחיה היא ללחוץ "Allow always" רק על כלי שסומכים עליו.
 
-**בקרת כלים, לארגון:** ב-Team ו-Enterprise הבעלים קובעים לכל כלי Always allow / Needs approval / Blocked, והמשתמשים לא יכולים לעקוף. — [use connectors](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities)
+**בקרת כלים, לארגון:** ב-Team ו-Enterprise הבעלים קובעים לכל קטגוריה או כלי Always allow / Needs approval / Blocked. הקטגוריות הן קריאה מול כתיבה/מחיקה. **[אומת 29/11]** — [use connectors](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities). שהמשתמשים לא יכולים לעקוף את ההגדרה — לפי סיכום הסוכן בלבד.
 
-**מצב מחקר:** במצב Research כלי מחבר יכולים לרוץ בלי אישור נוסף. לכן יש לכבות מראש כלים שכותבים. (מאותו מקור, לפי סיכום הסוכן)
+**מצב מחקר:** במצב Research כלי מחבר יכולים לרוץ בלי אישור נוסף, ולכן יש לכבות מראש כלים שכותבים. **(לא אומת — לפי סיכום הסוכן בלבד.)**
 
 ---
 
