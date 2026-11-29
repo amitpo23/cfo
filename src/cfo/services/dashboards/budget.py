@@ -27,6 +27,10 @@ MAX_AMOUNT = Decimal("9999999999.99")
 _LABELS = FinancialReportsService.CATEGORY_HEBREW
 _PUBLIC_LINE_KEYS = (
     "kind", "category", "category_he", "budget", "actual", "variance", "variance_pct",
+)
+# Driver-line detail is published only when the line carries it, so an ordinary
+# category line keeps the exact public shape and nothing else rides along.
+_PUBLIC_DRIVER_KEYS = (
     "driver", "division", "driver_formula", "quantity", "rate", "line_source", "line_status",
     "placeholder", "placeholder_warning", "placeholder_amount",
 )
@@ -407,6 +411,7 @@ def _cash_label(key: str) -> str:
 
 def _public_line(line: dict) -> dict:
     out = {key: line.get(key) for key in _PUBLIC_LINE_KEYS}
+    out.update({key: line[key] for key in _PUBLIC_DRIVER_KEYS if line.get(key) is not None})
     if line.get("blocked") is True:
         out["blocked"] = True
     return out

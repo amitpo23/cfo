@@ -44,24 +44,21 @@ def _ddmm(value) -> str | None:
 
 def org_partial_banner(db, organization_id: int) -> dict:
     """Latest stored bank movement and latest stored book document. No provider call."""
-    from sqlalchemy import func
+    from sqlalchemy import func, select
 
     from ...models import BankTransaction, Bill, Expense, Invoice
 
-    bank = (
-        db.query(func.max(BankTransaction.transaction_date))
-        .filter(BankTransaction.organization_id == organization_id)
-        .scalar()
-    )
-    books_dates = []
-    for model, column in (
-        (Invoice, Invoice.issue_date),
-        (Bill, Bill.issue_date),
-        (Expense, Expense.expense_date),
-    ):
-        books_dates.append(
-            db.query(func.max(column)).filter(model.organization_id == organization_id).scalar()
-        )
+    # One statement for the four dates: the /d/ view asks this once per entity.
+    bank, *books_dates = db.query(
+        select(func.max(BankTransaction.transaction_date))
+        .where(BankTransaction.organization_id == organization_id).scalar_subquery(),
+        select(func.max(Invoice.issue_date))
+        .where(Invoice.organization_id == organization_id).scalar_subquery(),
+        select(func.max(Bill.issue_date))
+        .where(Bill.organization_id == organization_id).scalar_subquery(),
+        select(func.max(Expense.expense_date))
+        .where(Expense.organization_id == organization_id).scalar_subquery(),
+    ).one()
     known = [value for value in books_dates if value is not None]
     return partial_data_banner(bank, max(known) if known else None)
 
