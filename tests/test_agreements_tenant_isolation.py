@@ -200,7 +200,7 @@ def test_service_allowlist_defence_in_depth(fresh_org):
             customer_id="X", customer_name="X", agreement_type=AgreementType.RETAINER,
             title="t", total_value=1000, billing_cycle=BillingCycle.MONTHLY,
             start_date=date(2026, 1, 1), end_date=date(2026, 6, 30))
-        for bad in ({"agreement_id": "Z"}, {"paid_total": 5}, {"status": "cancelled"},
+        for bad in ({"customer_id": "Z"}, {"paid_total": 5}, {"status": "cancelled"},
                     {"created_at": "x"}, {"nope": 1}):
             with pytest.raises(ValueError):
                 await svc.update_agreement(ag.agreement_id, **bad)
