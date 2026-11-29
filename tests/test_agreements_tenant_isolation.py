@@ -1,0 +1,140 @@
+"""Tenant isolation for /api/financial/agreements and the cash-flow service.
+
+Regression: every handler built AgreementCashFlowService(db) with a default
+organization_id=1, so any org read/overwrote org 1's agreements. Also the
+SUMIT invoice sync used the global key instead of the org's own credentials.
+"""
+import asyncio
+from datetime import date
+
+import pytest
+
+from cfo.config import settings
+from cfo.database import SessionLocal
+from cfo.services.agreement_cashflow_service import AgreementCashFlowService
+from cfo.services.data_sync_service import SumitNotConfiguredError
+
+BODY = {
+    "customer_id": "C1", "customer_name": "לקוח", "agreement_type": "retainer",
+    "title": "T", "total_value": 12000, "billing_cycle": "monthly",
+    "start_date": "2026-01-01", "end_date": "2026-12-31",
+}
+
+
+def _create(client, headers, title):
+    r = client.post("/api/financial/agreements", json={**BODY, "title": title}, headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _ids(client, headers):
+    r = client.get("/api/financial/agreements", headers=headers)
+    assert r.status_code == 200, r.text
+    return {a["agreement_id"]: a for a in r.json()}
+
+
+def test_agreements_isolated_between_orgs(client, fresh_org):
+    a, b = fresh_org(), fresh_org()
+    ag_a = _create(client, a["headers"], "A-agreement")["agreement_id"]
+    ag_b = _create(client, b["headers"], "B-agreement")["agreement_id"]
+
+    # Each org sees only its own; B's write did not wipe A's.
+    assert set(_ids(client, a["headers"])) == {ag_a}
+    assert set(_ids(client, b["headers"])) == {ag_b}
+
+    # Cross-org update/cancel cannot reach the other org's agreement.
+    r = client.put(f"/api/financial/agreements/{ag_a}", json={"title": "HIJACK"}, headers=b["headers"])
+    assert r.status_code == 404
+    r = client.delete(f"/api/financial/agreements/{ag_a}", headers=b["headers"])
+    assert r.status_code == 404
+    got = _ids(client, a["headers"])[ag_a]
+    assert got["title"] == "A-agreement"
+    assert got["status"] == "active"
+
+    # Own-org update works and does not leak.
+    r = client.put(f"/api/financial/agreements/{ag_b}", json={"title": "B2"}, headers=b["headers"])
+    assert r.status_code == 200, r.text
+    assert _ids(client, b["headers"])[ag_b]["title"] == "B2"
+    assert _ids(client, a["headers"])[ag_a]["title"] == "A-agreement"
+
+
+def test_org1_data_not_visible_to_new_org(client, fresh_org):
+    a, b = fresh_org(), fresh_org()
+    # Write straight into the DB for org a; org b must not see it via the API.
+    async def go():
+        svc = AgreementCashFlowService(SessionLocal(), organization_id=a["org_id"])
+        from cfo.services.agreement_cashflow_service import AgreementType, BillingCycle
+        await svc.create_agreement(
+            customer_id="X", customer_name="X", agreement_type=AgreementType.RETAINER,
+            title="private", total_value=1000, billing_cycle=BillingCycle.MONTHLY,
+            start_date=date(2026, 1, 1), end_date=date(2026, 6, 30))
+    asyncio.run(go())
+    assert _ids(client, b["headers"]) == {}
+
+
+@pytest.mark.parametrize("method,path", [
+    ("get", "/api/financial/agreements"),
+    ("post", "/api/financial/agreements"),
+    ("get", "/api/financial/agreements/revenue-summary"),
+    ("post", "/api/financial/cashflow/sync-invoices"),
+    ("get", "/api/financial/cashflow/projection"),
+])
+def test_unauthenticated_rejected(client, method, path):
+    r = getattr(client, method)(path, **({"json": BODY} if method == "post" else {}))
+    assert r.status_code in (401, 403)
+
+
+def test_service_requires_org():
+    with pytest.raises(TypeError):
+        AgreementCashFlowService(SessionLocal())  # type: ignore[call-arg]
+    with pytest.raises(ValueError):
+        AgreementCashFlowService(SessionLocal(), organization_id=None)  # type: ignore[arg-type]
+
+
+def test_sync_refuses_without_org_credentials_and_ignores_global_key(client, fresh_org, monkeypatch):
+    org = fresh_org()
+    monkeypatch.setattr(settings, "sumit_api_key", "GLOBAL-KEY-MUST-NOT-BE-USED", raising=False)
+    monkeypatch.setattr(settings, "sumit_env_credential_org_ids", "", raising=False)
+
+    import cfo.services.agreement_cashflow_service as mod
+    built = []
+
+    class Boom:
+        def __init__(self, *a, **k):
+            built.append(k)
+            raise AssertionError("SumitIntegration must not be constructed")
+
+    monkeypatch.setattr(mod, "SumitIntegration", Boom)
+
+    svc = AgreementCashFlowService(SessionLocal(), organization_id=org["org_id"])
+    with pytest.raises(SumitNotConfiguredError):
+        asyncio.run(svc.sync_outstanding_invoices())
+    assert built == []
+
+    r = client.post("/api/financial/cashflow/sync-invoices", headers=org["headers"])
+    assert r.status_code == 400
+    assert built == []
+
+
+def test_sync_uses_org_own_key_with_limiter(fresh_org, monkeypatch):
+    org = fresh_org()
+    monkeypatch.setattr(settings, "sumit_api_key", "GLOBAL-KEY-MUST-NOT-BE-USED", raising=False)
+    import cfo.services.agreement_cashflow_service as mod
+    monkeypatch.setattr(
+        "cfo.services.sumit_credentials.resolve_sumit_credentials",
+        lambda db, oid: {"api_key": f"org-{oid}-key", "company_id": "42"},
+    )
+    seen = {}
+
+    class Fake:
+        def __init__(self, **k):
+            seen.update(k)
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def list_documents(self, **k): return []
+
+    monkeypatch.setattr(mod, "SumitIntegration", Fake)
+    svc = AgreementCashFlowService(SessionLocal(), organization_id=org["org_id"])
+    asyncio.run(svc.sync_outstanding_invoices())
+    assert seen["api_key"] == f"org-{org['org_id']}-key"
+    assert seen["request_limiter"] is not None

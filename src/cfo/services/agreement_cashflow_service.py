@@ -182,6 +182,10 @@ def _jsonable(value):
 def _agreement_from_dict(data: dict) -> "Agreement":
     d = dict(data)
     d["milestones"] = [AgreementMilestone(**m) for m in (d.get("milestones") or [])]
+    for key, enum_cls in (("agreement_type", AgreementType), ("status", AgreementStatus),
+                          ("billing_cycle", BillingCycle)):
+        if key in d and not isinstance(d[key], enum_cls):
+            d[key] = enum_cls(d[key])
     return Agreement(**d)
 
 
@@ -195,7 +199,9 @@ class AgreementCashFlowService:
     Agreement-based Cash Flow Service
     """
     
-    def __init__(self, db: Session, organization_id: int = 1):
+    def __init__(self, db: Session, organization_id: int):
+        if organization_id is None:
+            raise ValueError("organization_id is required")
         self.db = db
         self.organization_id = organization_id
 
@@ -533,9 +539,20 @@ class AgreementCashFlowService:
         Sync Outstanding Invoices from SUMIT
         """
         entries = []
-        
+
+        # Per-org credentials only; never the global key, never another org's.
+        from .sumit_credentials import MISSING_HE, resolve_sumit_credentials
+        from .data_sync_service import SumitNotConfiguredError
+        creds = resolve_sumit_credentials(self.db, self.organization_id)
+        if not creds or not creds.get("api_key"):
+            raise SumitNotConfiguredError(MISSING_HE)
+
         try:
-            async with SumitIntegration(api_key=settings.sumit_api_key, request_limiter=SumitRequestLimiter(self.organization_id)) as sumit:
+            async with SumitIntegration(
+                api_key=creds["api_key"],
+                company_id=creds.get("company_id"),
+                request_limiter=SumitRequestLimiter(self.organization_id),
+            ) as sumit:
                 # קבלת חשבוניות פתוחות
                 documents = await sumit.list_documents(
                     type_filter="invoice",
