@@ -1242,6 +1242,13 @@ def get_connector_for_org(
     Factory: returns (connector, connection_id, source) for the org's active integration.
     """
     if preferred_source == "sumit":
+        # Provider-access gate BEFORE any credential lookup: an import-only org
+        # must get the import-only refusal, not a credentials error.
+        from ..models import Organization
+        gate_org = db.get(Organization, organization_id)
+        if not gate_org:
+            raise ValueError(f"Organization {organization_id} not found")
+        _assert_provider_access(db, gate_org, preferred_source)
         return _sumit_connector(db, organization_id)
     conn, source, creds = get_connection_configuration(db, organization_id, preferred_source)
 

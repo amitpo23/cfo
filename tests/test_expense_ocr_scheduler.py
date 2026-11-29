@@ -1,5 +1,5 @@
 """Tests for automatic OCR scheduling."""
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -20,6 +20,8 @@ def acc(client):
             "org_id": reg.json()["user"]["organization_id"]}
 
 
+# Dates are relative to today: the scheduler applies a rolling 6-month window
+# (expense-filing rule), so fixed 2026-05 dates silently aged out of it.
 def test_scheduler_process_pending_expenses(acc, monkeypatch):
     """Scheduler processes pending SUMIT draft expenses."""
     org_id = acc["org_id"]
@@ -34,7 +36,7 @@ def test_scheduler_process_pending_expenses(acc, monkeypatch):
             amount=0,
             vat_amount=0,
             total=0,
-            expense_date=date(2026, 5, 15),
+            expense_date=date.today() - timedelta(days=10),
             status="pending",
         )
         db.add(exp)
@@ -53,7 +55,7 @@ def test_scheduler_process_pending_expenses(acc, monkeypatch):
                 "vat_amount": None,
                 "net_amount": None,
                 "invoice_number": "8353406",
-                "expense_date": "2026-05-15",
+                "expense_date": (date.today() - timedelta(days=10)).isoformat(),
                 "currency": "ILS",
                 "document_type": "receipt",
                 "confidence": 0.95,
@@ -91,7 +93,7 @@ def test_scheduler_respects_confidence_threshold(acc, monkeypatch):
             amount=0,
             vat_amount=0,
             total=0,
-            expense_date=date(2026, 5, 20),
+            expense_date=date.today() - timedelta(days=10),
             status="pending",
         )
         db.add(exp)
@@ -109,7 +111,7 @@ def test_scheduler_respects_confidence_threshold(acc, monkeypatch):
                 "vat_amount": None,
                 "net_amount": None,
                 "invoice_number": None,
-                "expense_date": "2026-05-20",
+                "expense_date": (date.today() - timedelta(days=10)).isoformat(),
                 "currency": "ILS",
                 "document_type": "unknown",
                 "confidence": 0.4,  # Low confidence
