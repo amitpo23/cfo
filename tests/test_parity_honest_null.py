@@ -170,3 +170,26 @@ def test_unknown_does_not_raise_a_new_alert_either(empty_org_id):
     assert not (unknown_names & alerted_names), (
         f"בדיקות unknown יצרו התראה: {unknown_names & alerted_names}"
     )
+
+
+def test_no_books_cumulative_pl_never_crashes_and_reports_none(monkeypatch):
+    """cumulative_pl מחזיר None בסכומים (no_books): אין קריסה ואין אפס מומצא."""
+    from datetime import date
+    from cfo.services import parity_service, daily_reports_service
+
+    monkeypatch.setattr(
+        daily_reports_service, "cumulative_pl",
+        lambda *a, **k: {"totals": {"revenue": None, "expense": None, "profit": None},
+                         "basis": "no_books"},
+    )
+    monkeypatch.setattr(parity_service, "_direct_pl_totals",
+                        lambda *a, **k: {"revenue": 0.0, "expense": 0.0})
+    r = parity_service._check_internal_double_computation(None, 1, date(2026, 5, 10))
+    assert r["status"] == "unknown"
+    assert r["cumulative_pl_revenue"] is None and r["cumulative_pl_expense"] is None
+
+    # הישיר רואה נתונים אך המצטבר חסר = אי-עקביות אמיתית, לא "ok" ולא "unknown"
+    monkeypatch.setattr(parity_service, "_direct_pl_totals",
+                        lambda *a, **k: {"revenue": 500.0, "expense": 0.0})
+    r = parity_service._check_internal_double_computation(None, 1, date(2026, 5, 10))
+    assert r["status"] == "mismatch"
