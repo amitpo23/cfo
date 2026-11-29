@@ -131,12 +131,13 @@ def _membership_role_for_dashboard(db, user: User, row: ClientDashboard) -> str 
         if entity.organization_id not in org_ids:
             org_ids.append(entity.organization_id)
     roles = [role_in(db, user.id, org_id) for org_id in org_ids]
-    roles = [role for role in roles if role is not None]
-    if not roles:
+    # A dashboard reads every one of its entities, so a membership in only some of
+    # them does not open it: the other entities' books are not that user's to see.
+    if any(role is None for role in roles):
         return None
-    if any(role in (UserRole.ADMIN, UserRole.SUPER_ADMIN) for role in roles):
+    if all(role in (UserRole.ADMIN, UserRole.SUPER_ADMIN) for role in roles):
         return "owner"
-    if any(role == UserRole.ACCOUNTANT for role in roles):
+    if all(role in (UserRole.ADMIN, UserRole.SUPER_ADMIN, UserRole.ACCOUNTANT) for role in roles):
         return "accountant"
     return "client_viewer"
 

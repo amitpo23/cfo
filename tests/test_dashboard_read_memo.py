@@ -135,3 +135,25 @@ def test_a_bad_window_is_a_fixed_hebrew_422_and_an_internal_error_is_not_echoed(
         failed = quiet.get(url, headers=platform_admin["headers"], params={"start": "2026-06-01", "end": "2026-09-30"})
     assert failed.status_code == 500
     assert "secret internal detail" not in failed.text
+
+
+def test_the_partial_data_banner_of_an_entity_is_one_query(fresh_org):
+    """Four max() reads per entity (bank, invoices, bills, expenses) put the two-entity
+    view over the ratchet; one statement reads the same four dates."""
+    from cfo.services.dashboards.money_screens import org_partial_banner
+    org = fresh_org()
+    count = {"n": 0}
+
+    def _count(*_args):
+        count["n"] += 1
+
+    with SessionLocal() as db:
+        _bank(db, org["org_id"], date(2026, 8, 3), 100, "הפקדת מזומן")
+        db.commit()
+        event.listen(engine, "before_cursor_execute", _count)
+        try:
+            banner = org_partial_banner(db, org["org_id"])
+        finally:
+            event.remove(engine, "before_cursor_execute", _count)
+    assert count["n"] == 1
+    assert banner["bank_as_of"] == "2026-08-03" and banner["books_as_of"] is None
