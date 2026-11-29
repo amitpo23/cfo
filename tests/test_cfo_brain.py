@@ -242,7 +242,9 @@ def test_unknown_cash_balance_gives_no_cash_insight_and_no_generator_error(fresh
         result = CFOBrainService(db, org_id).run_analysis(create_tasks=False)
 
         assert "cashflow" not in _insight_types(result)
-        assert "payables" not in _insight_types(result)
+        # Unknown cash with known upcoming bills: an honest "unknown" insight, not pressure.
+        payables = [i for i in result["insights"] if i["insight_type"] == "payables"]
+        assert [i["fingerprint"] for i in payables] == ["payables:cash_unknown_upcoming_bills"]
         assert "generator _cashflow_insights failed" not in caplog.text
         assert "generator _payables_insights failed" not in caplog.text
     finally:
@@ -449,5 +451,51 @@ def test_large_unreconciled_bank_insight_fires(fresh_org):
 
         fingerprints = [i["fingerprint"] for i in result["insights"]]
         assert "reconciliation:large_unmatched_bank_movements" in fingerprints
+    finally:
+        db.close()
+
+
+def _overview(cash, flow, upcoming):
+    return {
+        "cash": {"bank_account_balance": cash, "net_bank_flow": flow},
+        "control": {"upcoming_bills_amount_14d": upcoming},
+    }
+
+
+def test_unknown_net_bank_flow_is_skipped_not_zeroed(fresh_org):
+    db = SessionLocal()
+    try:
+        svc = CFOBrainService(db, fresh_org()["org_id"])
+        assert svc._cashflow_insights(_overview(50000, None, 0)) == []
+        known = svc._cashflow_insights(_overview(50000, -10, 0))
+        assert [i["fingerprint"] for i in known] == ["cash:negative_monthly_flow"]
+    finally:
+        db.close()
+
+
+def test_unknown_upcoming_bills_make_no_pressure_claim(fresh_org):
+    db = SessionLocal()
+    try:
+        svc = CFOBrainService(db, fresh_org()["org_id"])
+        assert svc._payables_insights(_overview(1000, 0, None)) == []
+        assert svc._payables_insights(_overview(None, 0, None)) == []
+    finally:
+        db.close()
+
+
+def test_unknown_cash_with_known_upcoming_bills_emits_honest_insight(fresh_org):
+    db = SessionLocal()
+    try:
+        svc = CFOBrainService(db, fresh_org()["org_id"])
+        out = svc._payables_insights(_overview(None, 0, 18000))
+        assert len(out) == 1
+        item = out[0]
+        assert item["fingerprint"] == "payables:cash_unknown_upcoming_bills"
+        assert item["severity"] == "medium"
+        assert "יתרת המזומן לא ידועה" in item["message"]
+        assert "18,000" in item["message"]
+        assert item["evidence"]["cash_balance"] is None
+        assert item["evidence"]["upcoming_bills_amount_14d"] == 18000.0
+        assert svc._payables_insights(_overview(None, 0, 0)) == []
     finally:
         db.close()
