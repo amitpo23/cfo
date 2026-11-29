@@ -398,6 +398,7 @@ async def get_pnl(db, org_id: int, *, months: int | None = None, start: str | No
     are (null with ``missing_label`` when unknown, withheld when the profit claim
     is not allowed). Bank in/out/net is a separate cash view, not profit.
     """
+    snapped = False
     try:
         if start or end:
             lo = _parse_date(start, "start") if start else None
@@ -411,9 +412,13 @@ async def get_pnl(db, org_id: int, *, months: int | None = None, start: str | No
             from dateutil.relativedelta import relativedelta
             hi = _today()
             try:
-                lo = hi - relativedelta(months=n)
+                raw_lo = hi - relativedelta(months=n)
             except (ValueError, OverflowError):
                 raise _InputError("months גדול מדי.") from None
+            # Whole quarters only: a one-day stub bucket would null the whole-range total.
+            lo = date(raw_lo.year, ((raw_lo.month - 1) // 3) * 3 + 1, 1)
+            if lo != raw_lo:
+                snapped = True
         use_grain = _default_grain(lo, hi) if hi >= lo else "year"
         _check_range(use_grain, lo, hi)
     except _InputError as exc:
@@ -428,6 +433,8 @@ async def get_pnl(db, org_id: int, *, months: int | None = None, start: str | No
         "source": PERIOD_SOURCE,
         "provider_calls": 0,
         "period": {"start": lo.isoformat(), "end": hi.isoformat(), "grain": use_grain},
+        **({"period_note_he": "תחילת התקופה עוגלה לתחילת הרבעון הקלנדרי, כדי שכל תקופת חשבון תהיה רבעון שלם."}
+           if snapped else {}),
         "basis_he": "רווח לפני מס, נטו ממע\"מ, מצד הספרים (מסמכים שתויקו ברצף). מס אינו מוערך כאן.",
         "books": _fig_group(totals.get("books"), ("revenue", "costs", "net")),
         "books_by_period": [_bucket_books(p) for p in payload.get("periods") or []],

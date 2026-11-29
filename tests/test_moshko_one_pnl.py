@@ -132,10 +132,10 @@ def test_months_is_the_default_and_start_end_override_it(fresh_org):
     org_id = fresh_org()["org_id"]
     _seed(org_id)
     default = _run("get_pnl", org_id)
-    assert default["period"] == {"start": "2025-09-30", "end": "2026-03-31", "grain": "quarter"}
+    assert default["period"] == {"start": "2025-07-01", "end": "2026-03-31", "grain": "quarter"}
     two = _run("get_pnl", org_id, months=2)
-    assert two["period"] == {"start": "2026-01-31", "end": "2026-03-31", "grain": "year"}
-    assert two["books"]["revenue"]["amount"] is None  # the January docs fall outside
+    assert two["period"] == {"start": "2026-01-01", "end": "2026-03-31", "grain": "year"}
+    assert two["books"]["revenue"]["amount"] == 1000.0  # snapped to the quarter start, January docs included
     over = _run("get_pnl", org_id, months=2, start="2026-01-01", end="2026-01-31")
     assert over["period"]["start"] == "2026-01-01"
     assert over["period"]["end"] == "2026-01-31"
@@ -190,3 +190,49 @@ def test_a_lopsided_org_still_carries_the_coverage_warning(fresh_org):
     pnl = _run("get_pnl", org_id, start="2026-01-01", end="2026-03-31")
     assert pnl["coverage"]["balanced"] is False
     assert pnl["coverage"]["warning_he"]
+
+
+def _seed_months(org_id, months):
+    with SessionLocal() as db:
+        for i, (y, m) in enumerate(months):
+            db.add(Invoice(organization_id=org_id, invoice_number=f"Q-I{i}", status=InvoiceStatus.SENT,
+                           issue_date=date(y, m, 5), subtotal=Decimal("1000"), tax=Decimal("180"),
+                           total=Decimal("1180"), balance=Decimal("1180")))
+            db.add(Bill(organization_id=org_id, bill_number=f"Q-B{i}", status=BillStatus.RECEIVED,
+                        issue_date=date(y, m, 7), subtotal=Decimal("400"), tax=0,
+                        total=Decimal("400"), balance=Decimal("400")))
+        db.commit()
+
+
+def test_months_snaps_to_quarter_start_so_totals_are_not_null(fresh_org, monkeypatch):
+    """Books in every month Jul 2025..Mar 2026 (Jul-Sep included, so no empty quarter):
+    the default form must give a number equal to period_payload over the snapped range."""
+    from cfo.services import moshko_analysis_tools as mod
+    monkeypatch.setattr(mod, "_today", lambda: date(2026, 3, 15))
+    org_id = fresh_org()["org_id"]
+    _seed_months(org_id, [(2025, 7), (2025, 8), (2025, 9), (2025, 10), (2025, 11), (2025, 12),
+                          (2026, 1), (2026, 2), (2026, 3)])
+    pnl = _run("get_pnl", org_id, months=6)
+    assert pnl["period"] == {"start": "2025-07-01", "end": "2026-03-15", "grain": "quarter"}
+    assert pnl["period_note_he"]
+    with SessionLocal() as db:
+        raw = period_payload(db, org_id, grain="quarter", start=date(2025, 7, 1),
+                             end=date(2026, 3, 15), as_of=date(2026, 3, 15))
+    for key in ("revenue", "costs", "net"):
+        assert pnl["books"][key]["amount"] is not None
+        assert pnl["books"][key]["amount"] == raw["totals"]["books"][key]["amount"]
+    assert pnl["books"]["net"]["amount"] == 5400.0
+
+
+def test_months_in_the_same_year_is_one_year_bucket(fresh_org, monkeypatch):
+    from cfo.services import moshko_analysis_tools as mod
+    monkeypatch.setattr(mod, "_today", lambda: date(2026, 11, 29))
+    pnl = _run("get_pnl", fresh_org()["org_id"], months=6)
+    assert pnl["period"] == {"start": "2026-04-01", "end": "2026-11-29", "grain": "year"}
+    assert len(pnl["books_by_period"]) == 1
+
+
+def test_explicit_start_end_are_not_snapped(fresh_org):
+    pnl = _run("get_pnl", fresh_org()["org_id"], start="2026-02-17", end="2026-03-20")
+    assert pnl["period"]["start"] == "2026-02-17"
+    assert "period_note_he" not in pnl
