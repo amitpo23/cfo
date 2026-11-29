@@ -394,6 +394,11 @@ def _direct_pl_totals(db, org_id: int, year: int, month: int) -> dict[str, float
     return {"revenue": round(revenue, 2), "expense": round(expense, 2)}
 
 
+def _money_or_missing(value) -> str:
+    """סכום לתצוגה, או "חסר" כשאין נתון — לא ממציאים ₪0.00."""
+    return "חסר" if value is None else f"₪{value:.2f}"
+
+
 def _check_internal_double_computation(db, org_id: int, as_of: date) -> dict[str, Any]:
     """בדיקה 3: רו"ה מצטבר-יומי (cumulative_pl) מול חישוב-ישיר עצמאי
     (_direct_pl_totals) לאותו חודש — "רו"ה פנימי בשתי דרכי חישוב זהות"
@@ -443,12 +448,12 @@ def _check_internal_double_computation(db, org_id: int, as_of: date) -> dict[str
         parts = []
         if diff_rev > tolerance:
             parts.append(
-                f"הכנסות: מצטבר-יומי ₪{cmp_rev:.2f} מול חישוב-ישיר ₪{direct['revenue']:.2f} "
+                f"הכנסות: מצטבר-יומי {_money_or_missing(cp_revenue)} מול חישוב-ישיר ₪{direct['revenue']:.2f} "
                 f"(פער ₪{diff_rev:.2f})"
             )
         if diff_exp > tolerance:
             parts.append(
-                f"הוצאות: מצטבר-יומי ₪{cmp_exp:.2f} מול חישוב-ישיר ₪{direct['expense']:.2f} "
+                f"הוצאות: מצטבר-יומי {_money_or_missing(cp_expense)} מול חישוב-ישיר ₪{direct['expense']:.2f} "
                 f"(פער ₪{diff_exp:.2f})"
             )
         details_he = "אי-עקביות פנימית בין שתי דרכי החישוב: " + "; ".join(parts)

@@ -193,3 +193,6 @@ def test_no_books_cumulative_pl_never_crashes_and_reports_none(monkeypatch):
                         lambda *a, **k: {"revenue": 500.0, "expense": 0.0})
     r = parity_service._check_internal_double_computation(None, 1, date(2026, 5, 10))
     assert r["status"] == "mismatch"
+    # הצד החסר מוצג כ"חסר", לא כ-₪0.00 מומצא
+    assert "מצטבר-יומי חסר" in r["details_he"]
+    assert "₪0.00 מול" not in r["details_he"]
