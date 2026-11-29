@@ -139,4 +139,7 @@ def test_moshko_receives_the_coverage_block(client, fresh_org):
     # את לולאת ה-event הגלובלית (order-dependent flake).
     out = asyncio.run(TOOLS["get_pnl"].fn(db, org_id, months=6))
 
+    # The tool now answers from period_payload; the coverage block is still attached.
+    assert out["source"] == "dashboards.period_compare.period_payload"
     assert "coverage" in out
+    assert out["coverage"]["expense_documents"] > out["coverage"]["revenue_documents"]

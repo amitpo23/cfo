@@ -70,6 +70,12 @@ def _check_range(grain, start: date, end: date) -> None:
         raise _InputError(narrow)
 
 
+def _default_grain(lo: date, hi: date) -> str:
+    """One bucket by default: a month with no book documents makes the whole-range
+    books total unknown upstream, and the yearly screen view shows a number."""
+    return "year" if lo.year == hi.year else "quarter"
+
+
 def _error(message: str) -> dict:
     return {"error": message, "provider_calls": 0}
 
@@ -342,9 +348,7 @@ async def get_financial_ratios(db, org_id: int, *, as_of: str | None = None, sta
                 f"start ({lo.isoformat()}) מאוחר מ-as_of ({when.isoformat()}), שהוא ברירת המחדל של end. "
                 "יש לציין end או להקדים את start."
             )
-        # One bucket by default: a month with no book documents makes the whole-range
-        # books total unknown upstream, and the yearly screen view shows a number.
-        use_grain = grain or ("year" if lo.year == hi.year else "quarter")
+        use_grain = grain or _default_grain(lo, hi)
         _check_range(use_grain, lo, hi)
     except _InputError as exc:
         return _error(str(exc))
@@ -368,4 +372,69 @@ async def get_financial_ratios(db, org_id: int, *, as_of: str | None = None, sta
         "ratios": ratios,
         "note_he": "היחסים נגזרים מהמאזן ומהדוח התקופתי שמוצגים במסכים, ללא חישוב עצמאי של מקור. "
                    "חסר או חסום מוצג כ-null עם סיבה, לא כאפס.",
+    }
+
+
+# ---------------------------------------------------------------- one P&L
+
+DEFAULT_PNL_MONTHS = 6
+
+
+def _bucket_books(period: dict) -> dict:
+    return {
+        "label": period.get("label"),
+        "start": period.get("start"),
+        "end": period.get("end"),
+        "books": _fig_group(period.get("books"), ("revenue", "costs", "net")),
+    }
+
+
+async def get_pnl(db, org_id: int, *, months: int | None = None, start: str | None = None,
+                  end: str | None = None, **_kwargs) -> dict:
+    """Profit and loss from the same payload the /pnl screen reads. No tax estimate.
+
+    ``months`` (default 6) means today minus N months through today. An explicit
+    ``start``/``end`` overrides it. Books figures are the payload totals as they
+    are (null with ``missing_label`` when unknown, withheld when the profit claim
+    is not allowed). Bank in/out/net is a separate cash view, not profit.
+    """
+    try:
+        if start or end:
+            lo = _parse_date(start, "start") if start else None
+            hi = _parse_date(end, "end") if end else _today()
+            if lo is None:
+                raise _InputError("חסר start: כשמציינים end יש לציין גם start (פורמט YYYY-MM-DD).")
+        else:
+            n = DEFAULT_PNL_MONTHS if months is None else months
+            if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+                raise _InputError(f"months חייב להיות מספר שלם חיובי (לא '{n}').")
+            from dateutil.relativedelta import relativedelta
+            hi = _today()
+            try:
+                lo = hi - relativedelta(months=n)
+            except (ValueError, OverflowError):
+                raise _InputError("months גדול מדי.") from None
+        use_grain = _default_grain(lo, hi) if hi >= lo else "year"
+        _check_range(use_grain, lo, hi)
+    except _InputError as exc:
+        return _error(str(exc))
+    payload = period_payload(db, org_id, grain=use_grain, start=lo, end=hi, as_of=_today())
+    totals = payload.get("totals") or {}
+    # Document-count disclosure only (no money figure): a lopsided org must not be
+    # read as "in loss". Same block the old report carried.
+    from .financial_reports_service import FinancialReportsService
+    coverage = FinancialReportsService(db)._coverage_disclosure(org_id, lo, hi)
+    return {
+        "source": PERIOD_SOURCE,
+        "provider_calls": 0,
+        "period": {"start": lo.isoformat(), "end": hi.isoformat(), "grain": use_grain},
+        "basis_he": "רווח לפני מס, נטו ממע\"מ, מצד הספרים (מסמכים שתויקו ברצף). מס אינו מוערך כאן.",
+        "books": _fig_group(totals.get("books"), ("revenue", "costs", "net")),
+        "books_by_period": [_bucket_books(p) for p in payload.get("periods") or []],
+        "cash_label_he": "תזרים בנק (תנועות BOOKED). זהו מזומן ולא רווח.",
+        "cash": _fig_group(totals.get("cash"), ("in", "out", "net")),
+        "profit_claim": payload.get("profit_claim"),
+        "partial_banner": payload.get("partial_banner"),
+        "coverage": coverage,
+        "note_he": "אותם מספרים כמו מסך /pnl. לפירוט לפי חודש או להשוואה בין תקופות יש להשתמש ב-compare_periods.",
     }

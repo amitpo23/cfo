@@ -259,24 +259,11 @@ async def _get_ap_bills(db, org_id: int, days_ahead: int = 30, **_kwargs) -> dic
     return {"bills": DashboardService(db, org_id).get_ap_bills(days_ahead=days_ahead)}
 
 
-async def _get_pnl(db, org_id: int, months: int = 6, **_kwargs) -> dict:
-    """דוח רווח והפסד — מבוסס financial_reports_service.generate_profit_loss
-    (ledger חי: Invoice/Bill/Expense בסכומי נטו מפוצלי-מע"מ), לא
-    DashboardService (מקור כפול — הכרעת מועצה 2026-07-26: כלי P&L אחד).
-    מחזיר את דוח ה-ProfitLossReport המלא (revenue/expenses/gross/operating/
-    net לתקופה) + source='ledger' לזיהוי המקור."""
-    from datetime import date
-    from dateutil.relativedelta import relativedelta
-    from .financial_reports_service import FinancialReportsService
-
-    end_date = date.today()
-    start_date = end_date - relativedelta(months=months)
-    report = FinancialReportsService(db).generate_profit_loss(
-        org_id, start_date, end_date, compare_previous=False,
-    )
-    result = report.to_dict()
-    result["source"] = "ledger"
-    return result
+async def _get_pnl(db, org_id: int, **kwargs) -> dict:
+    """רווח והפסד — אותו מקור כמו מסך /pnl ו-compare_periods
+    (dashboards.period_compare.period_payload), ללא הערכת מס."""
+    from .moshko_analysis_tools import get_pnl
+    return await get_pnl(db, org_id, **kwargs)
 
 
 async def _get_annual_report_draft(
@@ -3135,16 +3122,20 @@ TOOLS: dict[str, ChatTool] = {
     "get_pnl": ChatTool(
         name="get_pnl",
         description=(
-            "דוח רווח והפסד — מבוסס ledger חי (Invoice/Bill/Expense בנטו), "
-            "לא הערכה. מחזיר סכום מצטבר אחד עבור כל התקופה שנבחרה (revenue/"
-            "cost_of_goods_sold/operating_expenses/net_income וכו'), ו-"
-            "source='ledger'. זהו סיכום לתקופה כולה — אין כאן פירוט חודש-"
-            "בחודש; לשאלה 'כמה הרווחתי בכל חודש בנפרד' אין לענות ממספר "
-            "מצטבר זה."
+            "רווח והפסד לתקופה, באותם מספרים כמו מסך /pnl: הכנסות, הוצאות ורווח "
+            "נטו לפני מס, ללא מע\"מ, מצד הספרים (מסמכים שתויקו ברצף). מחזיר סכום "
+            "אחד לכל התקופה, פירוט לפי תקופת-חשבון, ותזרים בנק בנפרד (מזומן, לא "
+            "רווח). ערך חסר מוחזר כ-null עם missing_label, ולא כאפס. אין הערכת "
+            "מס. לשאלה על חודש-חודש או להשוואה בין תקופות יש להשתמש ב-compare_periods. "
+            "ברירת מחדל: 6 החודשים האחרונים; start/end (YYYY-MM-DD) גוברים על months."
         ),
         input_schema={
             "type": "object",
-            "properties": {"months": {"type": "integer", "description": "אורך התקופה אחורה מהיום, בחודשים", "default": 6}},
+            "properties": {
+                "months": {"type": "integer", "description": "אורך התקופה אחורה מהיום, בחודשים", "default": 6},
+                "start": {"type": "string", "description": "תאריך התחלה YYYY-MM-DD (גובר על months)"},
+                "end": {"type": "string", "description": "תאריך סיום YYYY-MM-DD (ברירת מחדל: היום)"},
+            },
         },
         category="read",
         fn=_get_pnl,
