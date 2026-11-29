@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Any, Tuple
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 import uuid
+import logging
 from sqlalchemy.orm import Session
 import numpy as np
 
@@ -15,6 +16,9 @@ from ..database import SessionLocal
 from ..config import settings
 from ..integrations.sumit_integration import SumitIntegration
 from .sumit_request_budget import SumitRequestLimiter
+
+
+logger = logging.getLogger(__name__)
 
 
 class AgreementType(str, Enum):
@@ -179,9 +183,19 @@ def _jsonable(value):
     return value
 
 
+_UPDATABLE_FIELDS = frozenset({
+    "title", "description", "total_value", "billing_cycle", "end_date",
+    "auto_renew", "payment_terms_days", "notes",
+})
+
+
 def _agreement_from_dict(data: dict) -> "Agreement":
     d = dict(data)
     d["milestones"] = [AgreementMilestone(**m) for m in (d.get("milestones") or [])]
+    for key, enum_cls in (("agreement_type", AgreementType), ("status", AgreementStatus),
+                          ("billing_cycle", BillingCycle)):
+        if key in d and not isinstance(d[key], enum_cls):
+            d[key] = enum_cls(d[key])
     return Agreement(**d)
 
 
@@ -195,7 +209,9 @@ class AgreementCashFlowService:
     Agreement-based Cash Flow Service
     """
     
-    def __init__(self, db: Session, organization_id: int = 1):
+    def __init__(self, db: Session, organization_id: int):
+        if organization_id is None:
+            raise ValueError("organization_id is required")
         self.db = db
         self.organization_id = organization_id
 
@@ -203,6 +219,9 @@ class AgreementCashFlowService:
         # the in-memory working dataclasses on init; written back after each mutation.
         self._agreements: Dict[str, Agreement] = {}
         self._cash_flow_entries: List[CashFlowEntry] = []
+        # Rows _load could not parse: preserved untouched by _save.
+        self._skipped_agreement_ids: set = set()
+        self._skipped_entry_ids: set = set()
         self._load()
 
     # ==================== Persistence ====================
@@ -215,24 +234,42 @@ class AgreementCashFlowService:
             return
         for row in self.db.query(CashflowAgreement).filter(
                 CashflowAgreement.organization_id == self.organization_id).all():
-            ag = _agreement_from_dict(row.data)
+            try:
+                ag = _agreement_from_dict(row.data)
+            except Exception as exc:  # one poisoned row must not break the org
+                logger.error("skipping unparseable cashflow agreement id=%s org=%s reason=%s",
+                             getattr(row, "agreement_id", "?"), self.organization_id,
+                             type(exc).__name__)
+                self._skipped_agreement_ids.add(row.agreement_id)
+                continue
             self._agreements[ag.agreement_id] = ag
-        self._cash_flow_entries = [
-            _entry_from_dict(r.data) for r in self.db.query(CashflowEntry).filter(
-                CashflowEntry.organization_id == self.organization_id).all()
-        ]
+        self._cash_flow_entries = []
+        for r in self.db.query(CashflowEntry).filter(
+                CashflowEntry.organization_id == self.organization_id).all():
+            try:
+                self._cash_flow_entries.append(_entry_from_dict(r.data))
+            except Exception as exc:
+                logger.error("skipping unparseable cashflow entry id=%s org=%s reason=%s",
+                             getattr(r, "entry_id", "?"), self.organization_id, type(exc).__name__)
+                self._skipped_entry_ids.add(r.entry_id)
 
     def _save(self) -> None:
         """Write the full in-memory state back to the database (small per-org)."""
         from ..models import CashflowAgreement, CashflowEntry
         org = self.organization_id
-        self.db.query(CashflowAgreement).filter(
-            CashflowAgreement.organization_id == org).delete()
+        ag_q = self.db.query(CashflowAgreement).filter(
+            CashflowAgreement.organization_id == org)
+        if self._skipped_agreement_ids:
+            ag_q = ag_q.filter(~CashflowAgreement.agreement_id.in_(self._skipped_agreement_ids))
+        ag_q.delete(synchronize_session=False)
         for ag in self._agreements.values():
             self.db.add(CashflowAgreement(
                 organization_id=org, agreement_id=ag.agreement_id, data=_jsonable(asdict(ag))))
-        self.db.query(CashflowEntry).filter(
-            CashflowEntry.organization_id == org).delete()
+        en_q = self.db.query(CashflowEntry).filter(
+            CashflowEntry.organization_id == org)
+        if self._skipped_entry_ids:
+            en_q = en_q.filter(~CashflowEntry.entry_id.in_(self._skipped_entry_ids))
+        en_q.delete(synchronize_session=False)
         for e in self._cash_flow_entries:
             self.db.add(CashflowEntry(
                 organization_id=org, entry_id=e.entry_id, data=_jsonable(asdict(e))))
@@ -320,10 +357,23 @@ class AgreementCashFlowService:
         if not agreement:
             raise ValueError(f"הסכם {agreement_id} לא נמצא")
         
+        illegal = set(updates) - _UPDATABLE_FIELDS
+        if illegal:
+            raise ValueError(f"שדות שאינם ניתנים לעדכון: {sorted(illegal)}")
+        if "billing_cycle" in updates:
+            updates["billing_cycle"] = BillingCycle(updates["billing_cycle"])
+        if updates.get("end_date") is not None:
+            updates["end_date"] = (updates["end_date"].isoformat()
+                                   if isinstance(updates["end_date"], date) else str(updates["end_date"]))
         for key, value in updates.items():
-            if hasattr(agreement, key):
-                setattr(agreement, key, value)
-        
+            setattr(agreement, key, value)
+        if {"total_value", "billing_cycle", "end_date"} & set(updates):
+            agreement.billing_amount = self._calculate_billing_amount(
+                agreement.total_value, agreement.billing_cycle,
+                date.fromisoformat(agreement.start_date),
+                date.fromisoformat(agreement.end_date) if agreement.end_date else None,
+            )
+
         agreement.updated_at = datetime.now().isoformat()
         
         # עדכון תזרים
@@ -533,9 +583,20 @@ class AgreementCashFlowService:
         Sync Outstanding Invoices from SUMIT
         """
         entries = []
-        
+
+        # Per-org credentials only; never the global key, never another org's.
+        from .sumit_credentials import MISSING_HE, resolve_sumit_credentials
+        from .data_sync_service import SumitNotConfiguredError
+        creds = resolve_sumit_credentials(self.db, self.organization_id)
+        if not creds or not creds.get("api_key"):
+            raise SumitNotConfiguredError(MISSING_HE)
+
         try:
-            async with SumitIntegration(api_key=settings.sumit_api_key, request_limiter=SumitRequestLimiter(self.organization_id)) as sumit:
+            async with SumitIntegration(
+                api_key=creds["api_key"],
+                company_id=creds.get("company_id"),
+                request_limiter=SumitRequestLimiter(self.organization_id),
+            ) as sumit:
                 # קבלת חשבוניות פתוחות
                 documents = await sumit.list_documents(
                     type_filter="invoice",
