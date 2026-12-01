@@ -215,6 +215,11 @@ def test_monthly_forecast_overdue_ar_and_ap_are_not_dropped(fresh_org):
     תחילת חלון התחזית) לא התאימו לאף בקצת-חודש ונעלמו בשקט — 'אפסים
     בביטחון' עם תג מקור-נתונים חי מעליהם. הם חייבים להופיע כרכיב overdue
     נפרד בחודש הראשון, ולהיכלל בצבר inflow/outflow שלו."""
+    # Overdue amounts are placed by age, so the result depends on the day
+    # of the month. The expected numbers were written for 28/10/2026.
+    # Pin that date so the test does not change answer on the 1st.
+    today = date(2026, 10, 28)
+    month_start = today.replace(day=1)
     org_id = fresh_org()["org_id"]
     db = SessionLocal()
     try:
@@ -226,17 +231,17 @@ def test_monthly_forecast_overdue_ar_and_ap_are_not_dropped(fresh_org):
             organization_id=org_id, contact_id=customer.id, invoice_number="INV-OVERDUE",
             subtotal=Decimal("2000"), tax=Decimal("0"), total=Decimal("2000"),
             balance=Decimal("2000"), status=InvoiceStatus.OVERDUE,
-            issue_date=TODAY - timedelta(days=60), due_date=MONTH_START - timedelta(days=40),
+            issue_date=today - timedelta(days=60), due_date=month_start - timedelta(days=40),
         ))
         db.add(Bill(
             organization_id=org_id, vendor_id=vendor.id, bill_number="BILL-OVERDUE",
             subtotal=Decimal("800"), tax=Decimal("0"), total=Decimal("800"),
             balance=Decimal("800"), status=BillStatus.OVERDUE,
-            issue_date=TODAY - timedelta(days=50), due_date=MONTH_START - timedelta(days=20),
+            issue_date=today - timedelta(days=50), due_date=month_start - timedelta(days=20),
         ))
         db.commit()
 
-        result = LiveForecastService(db, org_id).monthly_forecast(periods=2, as_of_date=TODAY)
+        result = LiveForecastService(db, org_id).monthly_forecast(periods=2, as_of_date=today)
     finally:
         db.close()
 
