@@ -818,18 +818,18 @@ def test_get_suppliers_missing_invoices_tool_registered_and_org_scoped(fresh_org
 # is a prompt-tone axis, not a permission gate — see ai_chat_personas.py).
 # ---------------------------------------------------------------------- #
 
-def test_get_pnl_tool_uses_ledger_source(fresh_org):
-    """Council decision 2026-07-26: one P&L tool, ledger-based
-    (financial_reports_service.generate_profit_loss), not DashboardService
-    (would have been a second, divergent source of truth)."""
+def test_get_pnl_tool_uses_the_period_payload_source(fresh_org):
+    """One P&L number: the chat tool reads the same payload as the /pnl screen
+    (dashboards.period_compare.period_payload), not generate_profit_loss."""
     org_id = fresh_org()["org_id"]
     db = SessionLocal()
     try:
         result = asyncio.run(TOOLS["get_pnl"].fn(db, org_id))
-        assert result["source"] == "ledger"
-        assert "total_revenue" in result
-        assert "total_expenses" in result
-        assert "net_income" in result
+        assert result["source"] == "dashboards.period_compare.period_payload"
+        assert result["provider_calls"] == 0
+        for key in ("revenue", "costs", "net"):
+            assert key in result["books"]
+        assert "estimated_tax" not in result and "net_income" not in result
     finally:
         db.close()
 

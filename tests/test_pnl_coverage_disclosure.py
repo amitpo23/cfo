@@ -121,13 +121,15 @@ def test_the_numbers_are_still_reported(client, fresh_org):
     assert rep.total_expenses > 0
 
 
-def test_moshko_receives_the_coverage_block(client, fresh_org):
+def test_moshko_receives_the_coverage_block(client, fresh_org, monkeypatch):
     """שער חיווט: סיוג שאינו מגיע למושקו לא ימנע ממנו לומר 'העסק
     בהפסד'. זהו הכשל שחזר בסשן הזה — נבנה ולא חוּוט."""
     import asyncio
 
     from cfo.services.ai_chat_tools import TOOLS
 
+    from cfo.services import moshko_analysis_tools as mod
+    monkeypatch.setattr(mod, "_today", lambda: TODAY)  # fixtures are pinned to TODAY
     db = SessionLocal()
     org_id = fresh_org()["org_id"]
     _invoice(db, org_id, TODAY - timedelta(days=100), 20000)
@@ -139,4 +141,7 @@ def test_moshko_receives_the_coverage_block(client, fresh_org):
     # את לולאת ה-event הגלובלית (order-dependent flake).
     out = asyncio.run(TOOLS["get_pnl"].fn(db, org_id, months=6))
 
+    # The tool now answers from period_payload; the coverage block is still attached.
+    assert out["source"] == "dashboards.period_compare.period_payload"
     assert "coverage" in out
+    assert out["coverage"]["expense_documents"] > out["coverage"]["revenue_documents"]
