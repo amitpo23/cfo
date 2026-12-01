@@ -91,7 +91,10 @@ def _gather(db: Session, org_id: int, bill_ids: Optional[List[int]]):
             remaining = remaining_of(bill, cover)
             if remaining is None:
                 continue
-            balance = remaining
+            # יתרה שלילית שמורה (זיכוי/תשלום ביתר) גוברת על total-paid: לא משדרים
+            # תשלום על חשבונית סותרת, ומציגים אזהרה מפורשת.
+            stored = bill.balance
+            balance = stored if stored is not None and stored < 0 else remaining
         else:
             balance = bill.balance or 0
         if balance <= 0:

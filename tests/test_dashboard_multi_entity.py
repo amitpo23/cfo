@@ -304,6 +304,9 @@ def test_snapshot_and_public_page_cover_every_entity_without_ids(client, fresh_o
 def test_closed_months_apply_to_the_primary_entity_only():
     from cfo.services.dashboards.multi_entity import _plan_for
     plan = {"booksClosedMonths": ["2026-08"], "statusRules": [{"id": "r"}]}
-    assert _plan_for(plan, True) is plan
+    # #99 made _plan_for hand every entity its own copy (budget lines are filtered per
+    # organization), so the primary's plan is equal to, not the same object as, the input.
+    primary_plan = _plan_for(plan, True)
+    assert primary_plan == plan and primary_plan is not plan
     assert _plan_for(plan, False) == {"statusRules": [{"id": "r"}]}
     assert _plan_for(None, False) is None

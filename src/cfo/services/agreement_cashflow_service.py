@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Any, Tuple
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 import uuid
+import logging
 from sqlalchemy.orm import Session
 import numpy as np
 
@@ -15,6 +16,21 @@ from ..database import SessionLocal
 from ..config import settings
 from ..integrations.sumit_integration import SumitIntegration
 from .sumit_request_budget import SumitRequestLimiter
+
+
+logger = logging.getLogger(__name__)
+
+
+class AgreementNotFoundError(LookupError):
+    """Unknown agreement id, or one that belongs to another organization."""
+
+
+class ProviderAccessDisabledError(PermissionError):
+    """Import-only organization: provider (SUMIT) calls are not allowed."""
+
+
+class InvoiceSyncError(RuntimeError):
+    """Unexpected failure while syncing SUMIT invoices."""
 
 
 class AgreementType(str, Enum):
@@ -179,9 +195,22 @@ def _jsonable(value):
     return value
 
 
+_UPDATABLE_FIELDS = frozenset({
+    "title", "description", "total_value", "billing_cycle", "end_date",
+    "auto_renew", "payment_terms_days", "notes",
+})
+
+
+_NULLABLE_FIELDS = frozenset({"end_date", "notes"})
+
+
 def _agreement_from_dict(data: dict) -> "Agreement":
     d = dict(data)
     d["milestones"] = [AgreementMilestone(**m) for m in (d.get("milestones") or [])]
+    for key, enum_cls in (("agreement_type", AgreementType), ("status", AgreementStatus),
+                          ("billing_cycle", BillingCycle)):
+        if key in d and not isinstance(d[key], enum_cls):
+            d[key] = enum_cls(d[key])
     return Agreement(**d)
 
 
@@ -195,7 +224,9 @@ class AgreementCashFlowService:
     Agreement-based Cash Flow Service
     """
     
-    def __init__(self, db: Session, organization_id: int = 1):
+    def __init__(self, db: Session, organization_id: int):
+        if organization_id is None:
+            raise ValueError("organization_id is required")
         self.db = db
         self.organization_id = organization_id
 
@@ -203,6 +234,9 @@ class AgreementCashFlowService:
         # the in-memory working dataclasses on init; written back after each mutation.
         self._agreements: Dict[str, Agreement] = {}
         self._cash_flow_entries: List[CashFlowEntry] = []
+        # Rows _load could not parse: preserved untouched by _save.
+        self._skipped_agreement_ids: set = set()
+        self._skipped_entry_ids: set = set()
         self._load()
 
     # ==================== Persistence ====================
@@ -215,24 +249,42 @@ class AgreementCashFlowService:
             return
         for row in self.db.query(CashflowAgreement).filter(
                 CashflowAgreement.organization_id == self.organization_id).all():
-            ag = _agreement_from_dict(row.data)
+            try:
+                ag = _agreement_from_dict(row.data)
+            except Exception as exc:  # one poisoned row must not break the org
+                logger.error("skipping unparseable cashflow agreement id=%s org=%s reason=%s",
+                             getattr(row, "agreement_id", "?"), self.organization_id,
+                             type(exc).__name__)
+                self._skipped_agreement_ids.add(row.agreement_id)
+                continue
             self._agreements[ag.agreement_id] = ag
-        self._cash_flow_entries = [
-            _entry_from_dict(r.data) for r in self.db.query(CashflowEntry).filter(
-                CashflowEntry.organization_id == self.organization_id).all()
-        ]
+        self._cash_flow_entries = []
+        for r in self.db.query(CashflowEntry).filter(
+                CashflowEntry.organization_id == self.organization_id).all():
+            try:
+                self._cash_flow_entries.append(_entry_from_dict(r.data))
+            except Exception as exc:
+                logger.error("skipping unparseable cashflow entry id=%s org=%s reason=%s",
+                             getattr(r, "entry_id", "?"), self.organization_id, type(exc).__name__)
+                self._skipped_entry_ids.add(r.entry_id)
 
     def _save(self) -> None:
         """Write the full in-memory state back to the database (small per-org)."""
         from ..models import CashflowAgreement, CashflowEntry
         org = self.organization_id
-        self.db.query(CashflowAgreement).filter(
-            CashflowAgreement.organization_id == org).delete()
+        ag_q = self.db.query(CashflowAgreement).filter(
+            CashflowAgreement.organization_id == org)
+        if self._skipped_agreement_ids:
+            ag_q = ag_q.filter(~CashflowAgreement.agreement_id.in_(self._skipped_agreement_ids))
+        ag_q.delete(synchronize_session=False)
         for ag in self._agreements.values():
             self.db.add(CashflowAgreement(
                 organization_id=org, agreement_id=ag.agreement_id, data=_jsonable(asdict(ag))))
-        self.db.query(CashflowEntry).filter(
-            CashflowEntry.organization_id == org).delete()
+        en_q = self.db.query(CashflowEntry).filter(
+            CashflowEntry.organization_id == org)
+        if self._skipped_entry_ids:
+            en_q = en_q.filter(~CashflowEntry.entry_id.in_(self._skipped_entry_ids))
+        en_q.delete(synchronize_session=False)
         for e in self._cash_flow_entries:
             self.db.add(CashflowEntry(
                 organization_id=org, entry_id=e.entry_id, data=_jsonable(asdict(e))))
@@ -318,12 +370,30 @@ class AgreementCashFlowService:
         """
         agreement = self._agreements.get(agreement_id)
         if not agreement:
-            raise ValueError(f"הסכם {agreement_id} לא נמצא")
+            raise AgreementNotFoundError(f"הסכם {agreement_id} לא נמצא")
         
+        illegal = set(updates) - _UPDATABLE_FIELDS
+        if illegal:
+            raise ValueError(f"שדות שאינם ניתנים לעדכון: {sorted(illegal)}")
+        null_bad = [k for k, v in updates.items() if v is None and k not in _NULLABLE_FIELDS]
+        if null_bad:
+            raise ValueError(f"שדות שאינם יכולים להיות ריקים: {sorted(null_bad)}")
+        if "billing_cycle" in updates:
+            updates["billing_cycle"] = BillingCycle(updates["billing_cycle"])
+        if updates.get("end_date") is not None:
+            updates["end_date"] = (updates["end_date"].isoformat()
+                                   if isinstance(updates["end_date"], date) else str(updates["end_date"]))
+        if updates.get("end_date") and updates["end_date"] < agreement.start_date:
+            raise ValueError("end_date לפני start_date")
         for key, value in updates.items():
-            if hasattr(agreement, key):
-                setattr(agreement, key, value)
-        
+            setattr(agreement, key, value)
+        if {"total_value", "billing_cycle", "end_date"} & set(updates):
+            agreement.billing_amount = self._calculate_billing_amount(
+                agreement.total_value, agreement.billing_cycle,
+                date.fromisoformat(agreement.start_date),
+                date.fromisoformat(agreement.end_date) if agreement.end_date else None,
+            )
+
         agreement.updated_at = datetime.now().isoformat()
         
         # עדכון תזרים
@@ -343,7 +413,7 @@ class AgreementCashFlowService:
         """
         agreement = self._agreements.get(agreement_id)
         if not agreement:
-            raise ValueError(f"הסכם {agreement_id} לא נמצא")
+            raise AgreementNotFoundError(f"הסכם {agreement_id} לא נמצא")
         
         agreement.status = AgreementStatus.CANCELLED
         agreement.updated_at = datetime.now().isoformat()
@@ -532,24 +602,56 @@ class AgreementCashFlowService:
         סנכרון חשבוניות פתוחות מ-SUMIT
         Sync Outstanding Invoices from SUMIT
         """
-        entries = []
-        
+        # Gates, in order, all before any credential lookup or provider call.
+        from ..models import Organization
+        from .sync_engine import _assert_provider_access
+        from .sumit_request_budget import (
+            SumitRequestBudgetError, SumitRequestBudgetExceeded, claim_daily_sync_run,
+        )
+        org = self.db.get(Organization, self.organization_id)
+        if org is None:
+            raise AgreementNotFoundError(f"organization {self.organization_id} not found")
         try:
-            async with SumitIntegration(api_key=settings.sumit_api_key, request_limiter=SumitRequestLimiter(self.organization_id)) as sumit:
-                # קבלת חשבוניות פתוחות
+            _assert_provider_access(self.db, org, "sumit")
+        except ValueError as exc:
+            raise ProviderAccessDisabledError(str(exc)) from exc
+
+        from ..api.routes.cron import _daily_budget_gate
+        gated = _daily_budget_gate(self.db, self.organization_id, "sumit")
+        if gated:
+            raise SumitRequestBudgetExceeded(
+                f"SUMIT daily sync window not yet open (next eligible {gated.get('next_eligible_at')})")
+
+        # Per-org credentials only; never the global key, never another org's.
+        from .sumit_credentials import MISSING_HE, resolve_sumit_credentials
+        from .data_sync_service import SumitNotConfiguredError
+        creds = resolve_sumit_credentials(self.db, self.organization_id)
+        if not creds or not creds.get("api_key"):
+            raise SumitNotConfiguredError(MISSING_HE)
+
+        # Durable once-per-day claim per key (shared with the daily sync).
+        claim_daily_sync_run(creds["api_key"], organization_id=self.organization_id)
+
+        synced: List[CashFlowEntry] = []
+        try:
+            async with SumitIntegration(
+                api_key=creds["api_key"],
+                company_id=creds.get("company_id"),
+                request_limiter=SumitRequestLimiter(self.organization_id),
+            ) as sumit:
                 documents = await sumit.list_documents(
                     type_filter="invoice",
                     status_filter="open",
                     from_date=date.today() - timedelta(days=365),
                     to_date=date.today()
                 )
-                
+                existing = {
+                    e.source_id: e for e in self._cash_flow_entries
+                    if e.source == 'sumit_invoice' and not e.is_actual
+                }
                 for doc in documents:
-                    # חישוב תאריך תשלום צפוי
                     issue_date = date.fromisoformat(doc.date)
                     expected_payment = issue_date + timedelta(days=30)
-                    
-                    # הערכת הסתברות לפי גיל
                     days_old = (date.today() - issue_date).days
                     if days_old <= 30:
                         probability = 0.95
@@ -559,9 +661,9 @@ class AgreementCashFlowService:
                         probability = 0.60
                     else:
                         probability = 0.40
-                    
+                    prior = existing.get(doc.document_id)
                     entry = CashFlowEntry(
-                        entry_id=f"CF-{uuid.uuid4().hex[:8].upper()}",
+                        entry_id=prior.entry_id if prior else f"CF-{uuid.uuid4().hex[:8].upper()}",
                         date=expected_payment.isoformat(),
                         flow_type=CashFlowType.INFLOW,
                         amount=float(doc.balance) if hasattr(doc, 'balance') else float(doc.total),
@@ -573,17 +675,23 @@ class AgreementCashFlowService:
                         is_actual=False,
                         probability=probability
                     )
-                    entries.append(entry)
-                    self._cash_flow_entries.append(entry)
-                    
-        except Exception as e:
-            # במקרה של שגיאה, נחזיר רשימה ריקה
-            pass
+                    if prior:
+                        self._cash_flow_entries[self._cash_flow_entries.index(prior)] = entry
+                    else:
+                        self._cash_flow_entries.append(entry)
+                        existing[doc.document_id] = entry
+                    synced.append(entry)
+        except SumitRequestBudgetError:
+            raise
+        except Exception as exc:
+            logger.error("SUMIT invoice sync failed org=%s reason=%s",
+                         self.organization_id, type(exc).__name__)
+            raise InvoiceSyncError("SUMIT invoice sync failed") from exc
 
-        if entries:
+        if synced:
             self._save()
-        return entries
-    
+        return synced
+
     async def add_expected_expense(
         self,
         amount: float,

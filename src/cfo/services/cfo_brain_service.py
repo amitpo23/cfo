@@ -337,10 +337,13 @@ class CFOBrainService:
         }]
 
     def _cashflow_insights(self, overview: dict) -> list[dict]:
-        cash = Decimal(str(overview["cash"]["bank_account_balance"]))
-        net_bank_flow = Decimal(str(overview["cash"]["net_bank_flow"]))
+        raw_cash = overview["cash"]["bank_account_balance"]
+        raw_flow = overview["cash"]["net_bank_flow"]
+        net_bank_flow = None if raw_flow is None else Decimal(str(raw_flow))
+        cash = None if raw_cash is None else Decimal(str(raw_cash))
         insights = []
-        if cash < Decimal("10000"):
+        # honest-null: an unknown balance is not a low balance.
+        if cash is not None and cash < Decimal("10000"):
             insights.append({
                 "fingerprint": "cash:low_balance",
                 "insight_type": "cashflow",
@@ -350,7 +353,7 @@ class CFOBrainService:
                 "recommended_action": "Prioritize collections and review upcoming bills before making new commitments.",
                 "evidence": overview["cash"],
             })
-        if net_bank_flow < 0:
+        if net_bank_flow is not None and net_bank_flow < 0:
             insights.append({
                 "fingerprint": "cash:negative_monthly_flow",
                 "insight_type": "cashflow",
@@ -363,10 +366,25 @@ class CFOBrainService:
         return insights
 
     def _payables_insights(self, overview: dict) -> list[dict]:
-        cash = Decimal(str(overview["cash"]["bank_account_balance"]))
-        upcoming = Decimal(str(overview["control"]["upcoming_bills_amount_14d"]))
+        raw_cash = overview["cash"]["bank_account_balance"]
+        raw_upcoming = overview["control"]["upcoming_bills_amount_14d"]
+        if raw_upcoming is None:
+            return []  # unknown upcoming bills: no claim
+        upcoming = Decimal(str(raw_upcoming))
         if upcoming <= 0:
             return []
+        if raw_cash is None:
+            return [{
+                "fingerprint": "payables:cash_unknown_upcoming_bills",
+                "insight_type": "payables",
+                "severity": "medium",
+                "title": "יתרת המזומן לא ידועה מול תשלומים צפויים",
+                "message": f"יתרת המזומן לא ידועה; תשלומים צפויים ב-14 הימים הקרובים: ₪{float(upcoming):,.0f}",
+                "recommended_action": "לעדכן יתרת בנק מתוארכת כדי שאפשר יהיה להעריך לחץ תזרימי.",
+                "evidence": {"cash_balance": None, "cash_balance_status": "unknown",
+                             "upcoming_bills_amount_14d": float(upcoming)},
+            }]
+        cash = Decimal(str(raw_cash))
 
         evidence = {
             "cash_balance": float(cash),

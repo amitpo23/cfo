@@ -24,7 +24,7 @@ LOGIC given known inputs; it says nothing about whether real syncs
 populate that table correctly (already documented separately, not
 re-litigated here).
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from cfo.database import SessionLocal
@@ -212,7 +212,7 @@ def test_cashflow_insight_fires_for_low_cash_balance(fresh_org):
     try:
         db.add(Account(
             organization_id=org_id, name="בנק", account_type=AccountType.BANK,
-            balance=Decimal("500"),
+            raw_account_type="CHECKING", source="open_finance", external_id="chk-1", balance=Decimal("500"), balance_as_of=datetime.now(),
         ))
         db.commit()
 
@@ -223,13 +223,41 @@ def test_cashflow_insight_fires_for_low_cash_balance(fresh_org):
         db.close()
 
 
+def test_unknown_cash_balance_gives_no_cash_insight_and_no_generator_error(fresh_org, caplog):
+    """No as-of date on the account: the balance is unknown, not low."""
+    org_id = fresh_org()["org_id"]
+    db = SessionLocal()
+    try:
+        db.add(Account(
+            organization_id=org_id, name="בנק", account_type=AccountType.BANK,
+            balance=Decimal("500"),
+        ))
+        db.add(Bill(
+            organization_id=org_id, bill_number="BILL-U",
+            due_date=date.today() + timedelta(days=5), status=BillStatus.APPROVED,
+            balance=Decimal("18000"), total=Decimal("18000"),
+        ))
+        db.commit()
+
+        result = CFOBrainService(db, org_id).run_analysis(create_tasks=False)
+
+        assert "cashflow" not in _insight_types(result)
+        # Unknown cash with known upcoming bills: an honest "unknown" insight, not pressure.
+        payables = [i for i in result["insights"] if i["insight_type"] == "payables"]
+        assert [i["fingerprint"] for i in payables] == ["payables:cash_unknown_upcoming_bills"]
+        assert "generator _cashflow_insights failed" not in caplog.text
+        assert "generator _payables_insights failed" not in caplog.text
+    finally:
+        db.close()
+
+
 def test_cashflow_insight_does_not_fire_for_healthy_cash(fresh_org):
     org_id = fresh_org()["org_id"]
     db = SessionLocal()
     try:
         db.add(Account(
             organization_id=org_id, name="בנק", account_type=AccountType.BANK,
-            balance=Decimal("100000"),
+            raw_account_type="CHECKING", source="open_finance", external_id="chk-1", balance=Decimal("100000"), balance_as_of=datetime.now(),
         ))
         db.commit()
 
@@ -246,7 +274,7 @@ def test_payables_insight_fires_for_cash_pressure(fresh_org):
     try:
         db.add(Account(
             organization_id=org_id, name="בנק", account_type=AccountType.BANK,
-            balance=Decimal("20000"),
+            raw_account_type="CHECKING", source="open_finance", external_id="chk-1", balance=Decimal("20000"), balance_as_of=datetime.now(),
         ))
         db.add(Bill(
             organization_id=org_id, bill_number="BILL-1",
@@ -268,7 +296,7 @@ def test_payables_insight_does_not_fire_with_low_upcoming_bills(fresh_org):
     try:
         db.add(Account(
             organization_id=org_id, name="בנק", account_type=AccountType.BANK,
-            balance=Decimal("100000"),
+            raw_account_type="CHECKING", source="open_finance", external_id="chk-1", balance=Decimal("100000"), balance_as_of=datetime.now(),
         ))
         db.add(Bill(
             organization_id=org_id, bill_number="BILL-SMALL",
@@ -423,5 +451,51 @@ def test_large_unreconciled_bank_insight_fires(fresh_org):
 
         fingerprints = [i["fingerprint"] for i in result["insights"]]
         assert "reconciliation:large_unmatched_bank_movements" in fingerprints
+    finally:
+        db.close()
+
+
+def _overview(cash, flow, upcoming):
+    return {
+        "cash": {"bank_account_balance": cash, "net_bank_flow": flow},
+        "control": {"upcoming_bills_amount_14d": upcoming},
+    }
+
+
+def test_unknown_net_bank_flow_is_skipped_not_zeroed(fresh_org):
+    db = SessionLocal()
+    try:
+        svc = CFOBrainService(db, fresh_org()["org_id"])
+        assert svc._cashflow_insights(_overview(50000, None, 0)) == []
+        known = svc._cashflow_insights(_overview(50000, -10, 0))
+        assert [i["fingerprint"] for i in known] == ["cash:negative_monthly_flow"]
+    finally:
+        db.close()
+
+
+def test_unknown_upcoming_bills_make_no_pressure_claim(fresh_org):
+    db = SessionLocal()
+    try:
+        svc = CFOBrainService(db, fresh_org()["org_id"])
+        assert svc._payables_insights(_overview(1000, 0, None)) == []
+        assert svc._payables_insights(_overview(None, 0, None)) == []
+    finally:
+        db.close()
+
+
+def test_unknown_cash_with_known_upcoming_bills_emits_honest_insight(fresh_org):
+    db = SessionLocal()
+    try:
+        svc = CFOBrainService(db, fresh_org()["org_id"])
+        out = svc._payables_insights(_overview(None, 0, 18000))
+        assert len(out) == 1
+        item = out[0]
+        assert item["fingerprint"] == "payables:cash_unknown_upcoming_bills"
+        assert item["severity"] == "medium"
+        assert "יתרת המזומן לא ידועה" in item["message"]
+        assert "18,000" in item["message"]
+        assert item["evidence"]["cash_balance"] is None
+        assert item["evidence"]["upcoming_bills_amount_14d"] == 18000.0
+        assert svc._payables_insights(_overview(None, 0, 0)) == []
     finally:
         db.close()

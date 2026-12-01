@@ -6,7 +6,7 @@ from datetime import date, datetime
 from typing import Optional, List
 from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Header
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.orm import Session
 
 from ..dependencies import get_db, get_current_org_id, require_admin
@@ -20,9 +20,11 @@ from ...services.payment_request_service import (
     PaymentRequestService, PaymentRequestStatus, PaymentMethod, RecurringFrequency
 )
 from ...services.agreement_cashflow_service import (
-    AgreementCashFlowService, AgreementType, AgreementStatus, BillingCycle, CashFlowType
+    AgreementCashFlowService, AgreementNotFoundError, ProviderAccessDisabledError,
+    InvoiceSyncError, AgreementType, AgreementStatus, BillingCycle, CashFlowType
 )
 
+from ...services.sumit_request_budget import SumitRequestBudgetError
 from ..approved_actions import approved_provider_action, require_durable_adapter
 
 router = APIRouter(prefix="/financial", tags=["Financial Operations"])
@@ -130,6 +132,29 @@ class AgreementRequest(BaseModel):
     auto_renew: bool = False
     payment_terms_days: int = 30
     milestones: Optional[List[dict]] = None
+
+
+class AgreementUpdateRequest(BaseModel):
+    """Editable agreement fields only; identity, status and ledger totals are not."""
+    model_config = ConfigDict(extra="forbid")
+
+    title: Optional[str] = Field(None, min_length=1, max_length=300)
+    description: Optional[str] = Field(None, max_length=5000)
+    total_value: Optional[float] = Field(None, ge=0)
+    billing_cycle: Optional[BillingCycle] = None
+    end_date: Optional[date] = None
+    auto_renew: Optional[bool] = None
+    payment_terms_days: Optional[int] = Field(None, ge=0, le=365)
+    notes: Optional[str] = Field(None, max_length=5000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_null_for_required(cls, data):
+        if isinstance(data, dict):
+            bad = [k for k, v in data.items() if v is None and k not in ("end_date", "notes")]
+            if bad:
+                raise ValueError(f"null not allowed for: {sorted(bad)}")
+        return data
 
 
 class CashFlowEntryRequest(BaseModel):
@@ -726,10 +751,11 @@ async def list_payment_demands(
 @router.post("/agreements")
 async def create_agreement(
     request: AgreementRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """יצירת הסכם"""
-    service = AgreementCashFlowService(db)
+    service = AgreementCashFlowService(db, organization_id=org_id)
     
     return await service.create_agreement(
         customer_id=request.customer_id,
@@ -750,23 +776,35 @@ async def create_agreement(
 @router.put("/agreements/{agreement_id}")
 async def update_agreement(
     agreement_id: str,
-    updates: dict = Body(...),
-    db: Session = Depends(get_db)
+    updates: AgreementUpdateRequest,
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """עדכון הסכם"""
-    service = AgreementCashFlowService(db)
-    return await service.update_agreement(agreement_id, **updates)
+    service = AgreementCashFlowService(db, organization_id=org_id)
+    try:
+        return await service.update_agreement(agreement_id, **updates.model_dump(exclude_unset=True))
+    except AgreementNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @router.delete("/agreements/{agreement_id}")
 async def cancel_agreement(
     agreement_id: str,
     reason: str = "",
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """ביטול הסכם"""
-    service = AgreementCashFlowService(db)
-    return await service.cancel_agreement(agreement_id, reason)
+    service = AgreementCashFlowService(db, organization_id=org_id)
+    try:
+        return await service.cancel_agreement(agreement_id, reason)
+    except AgreementNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
 
 @router.get("/agreements")
@@ -774,10 +812,11 @@ async def list_agreements(
     customer_id: Optional[str] = None,
     agreement_type: Optional[str] = None,
     status: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """רשימת הסכמים"""
-    service = AgreementCashFlowService(db)
+    service = AgreementCashFlowService(db, organization_id=org_id)
     
     type_enum = AgreementType(agreement_type) if agreement_type else None
     status_enum = AgreementStatus(status) if status else None
@@ -787,10 +826,11 @@ async def list_agreements(
 
 @router.get("/agreements/revenue-summary")
 async def get_agreement_revenue_summary(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """סיכום הכנסות מהסכמים"""
-    service = AgreementCashFlowService(db)
+    service = AgreementCashFlowService(db, organization_id=org_id)
     return await service.get_agreement_revenue_summary()
 
 
@@ -798,20 +838,30 @@ async def get_agreement_revenue_summary(
 
 @router.post("/cashflow/sync-invoices")
 async def sync_outstanding_invoices(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
+    _actor=Depends(require_admin),
 ):
     """סנכרון חשבוניות פתוחות"""
-    service = AgreementCashFlowService(db)
-    return await service.sync_outstanding_invoices()
+    service = AgreementCashFlowService(db, organization_id=org_id)
+    try:
+        return await service.sync_outstanding_invoices()
+    except ProviderAccessDisabledError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except SumitRequestBudgetError as exc:
+        raise HTTPException(status_code=429, detail=str(exc))
+    except InvoiceSyncError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @router.post("/cashflow/expenses")
 async def add_expected_expense(
     request: CashFlowEntryRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """הוספת הוצאה צפויה"""
-    service = AgreementCashFlowService(db)
+    service = AgreementCashFlowService(db, organization_id=org_id)
     return await service.add_expected_expense(
         amount=request.amount,
         date=date.fromisoformat(request.date),
@@ -824,10 +874,11 @@ async def add_expected_expense(
 @router.post("/cashflow/transactions")
 async def record_transaction(
     request: CashFlowEntryRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """רישום עסקה בפועל"""
-    service = AgreementCashFlowService(db)
+    service = AgreementCashFlowService(db, organization_id=org_id)
     return await service.record_actual_transaction(
         amount=request.amount,
         date=date.fromisoformat(request.date),
@@ -842,10 +893,11 @@ async def get_cash_flow_projection(
     start_date: Optional[str] = None,
     periods: int = 12,
     opening_balance: float = 0.0,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """תחזית תזרים מזומנים"""
-    service = AgreementCashFlowService(db)
+    service = AgreementCashFlowService(db, organization_id=org_id)
     
     start = date.fromisoformat(start_date) if start_date else date.today()
     
@@ -857,10 +909,11 @@ async def get_cash_flow_summary(
     start_date: Optional[str] = None,
     periods: int = 12,
     opening_balance: float = 0.0,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """סיכום תזרים מזומנים"""
-    service = AgreementCashFlowService(db)
+    service = AgreementCashFlowService(db, organization_id=org_id)
     
     start = date.fromisoformat(start_date) if start_date else date.today()
     
@@ -870,10 +923,11 @@ async def get_cash_flow_summary(
 @router.post("/cashflow/forecast")
 async def forecast_cash_flow(
     request: ForecastRequest,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """חיזוי תזרים מזומנים"""
-    service = AgreementCashFlowService(db)
+    service = AgreementCashFlowService(db, organization_id=org_id)
     return await service.forecast_cash_flow(
         historical_months=request.historical_months,
         forecast_months=request.forecast_months,
@@ -884,8 +938,9 @@ async def forecast_cash_flow(
 @router.get("/cashflow/payment-patterns")
 async def analyze_payment_patterns(
     customer_id: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    org_id: int = Depends(get_current_org_id),
 ):
     """ניתוח דפוסי תשלום"""
-    service = AgreementCashFlowService(db)
+    service = AgreementCashFlowService(db, organization_id=org_id)
     return await service.analyze_payment_patterns(customer_id)

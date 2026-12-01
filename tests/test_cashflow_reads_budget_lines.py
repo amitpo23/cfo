@@ -2,7 +2,7 @@
 
 No budget stays missing. A filled line is not reported as zero.
 """
-from datetime import date
+from datetime import date, timedelta
 
 from cfo.database import SessionLocal
 from cfo.services.dashboards import cash_forecast
@@ -38,6 +38,9 @@ def test_projection_without_a_budget_is_missing_not_zero(client, fresh_org):
 
 
 def test_projection_uses_the_same_budget_lines_as_budget_entry(client, fresh_org):
+    # The projection looks forward from today, so the budget month follows the
+    # clock (next month) instead of a fixed month that drifts into the past.
+    next_month = (date.today().replace(day=1) + timedelta(days=32)).strftime("%Y-%m")
     org = fresh_org()
     created = client.post("/api/dashboards", headers=org["headers"], json={
         "primary_organization_id": org["org_id"],
@@ -46,7 +49,7 @@ def test_projection_uses_the_same_budget_lines_as_budget_entry(client, fresh_org
         "access_mode": "members",
     })
     assert created.status_code == 201, created.text
-    saved = client.put("/api/financial/budget/lines", headers=org["headers"], json={"updates": _drivers("2026-11")})
+    saved = client.put("/api/financial/budget/lines", headers=org["headers"], json={"updates": _drivers(next_month)})
     assert saved.status_code == 200, saved.text
 
     response = client.get("/api/dashboard/cashflow?weeks=8", headers=org["headers"])

@@ -258,7 +258,8 @@ class AlertEngine:
         dashboard = DashboardService(self.db, self.org_id)
         cash, _ = dashboard._get_cash_balance()
 
-        if float(cash) >= threshold:
+        # honest-null: an unknown balance is not a low balance.
+        if cash is None or float(cash) >= threshold:
             return []
 
         existing = self.db.query(Alert).filter(

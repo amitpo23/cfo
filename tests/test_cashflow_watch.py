@@ -12,7 +12,9 @@ from decimal import Decimal
 from cfo.database import SessionLocal
 from cfo.models import Account, AccountType, CfoInsight, ClientDashboard, SumitCompany
 
-TODAY = date(2026, 10, 26)
+# The fixture account is dated today, so the watch runs on today (a fixed date
+# drifts the breach week out of the 28-day critical window).
+TODAY = date.today()
 
 
 def _dashboard(client, platform_admin, fresh_org, slug, *, balance="-35000"):

@@ -394,6 +394,11 @@ def _direct_pl_totals(db, org_id: int, year: int, month: int) -> dict[str, float
     return {"revenue": round(revenue, 2), "expense": round(expense, 2)}
 
 
+def _money_or_missing(value) -> str:
+    """סכום לתצוגה, או "חסר" כשאין נתון — לא ממציאים ₪0.00."""
+    return "חסר" if value is None else f"₪{value:.2f}"
+
+
 def _check_internal_double_computation(db, org_id: int, as_of: date) -> dict[str, Any]:
     """בדיקה 3: רו"ה מצטבר-יומי (cumulative_pl) מול חישוב-ישיר עצמאי
     (_direct_pl_totals) לאותו חודש — "רו"ה פנימי בשתי דרכי חישוב זהות"
@@ -404,10 +409,17 @@ def _check_internal_double_computation(db, org_id: int, as_of: date) -> dict[str
     cp = daily_reports_service.cumulative_pl(db, org_id, year, month)
     direct = _direct_pl_totals(db, org_id, year, month)
 
-    cp_revenue = float(cp["totals"]["revenue"])
-    cp_expense = float(cp["totals"]["expense"])
-    diff_rev = abs(cp_revenue - direct["revenue"])
-    diff_exp = abs(cp_expense - direct["expense"])
+    # honest-null (PR #99/#100): cumulative_pl מחזיר None בסכומים כשאין ספרים
+    # בחודש (basis="no_books"). חסר אינו אפס — לא ממציאים 0 ולא קורסים.
+    cp_totals = cp.get("totals") or {}
+    cp_missing = cp_totals.get("revenue") is None or cp_totals.get("expense") is None
+    cp_revenue = None if cp_missing else float(cp_totals["revenue"])
+    cp_expense = None if cp_missing else float(cp_totals["expense"])
+    # צד חסר נספר כאפס רק לצורך מבחן ההשוואה; הדוח מציג None.
+    cmp_rev = cp_revenue if cp_revenue is not None else 0.0
+    cmp_exp = cp_expense if cp_expense is not None else 0.0
+    diff_rev = abs(cmp_rev - direct["revenue"])
+    diff_exp = abs(cmp_exp - direct["expense"])
     tolerance = INTERNAL_DOUBLE_COMPUTATION_TOLERANCE
     ok = diff_rev <= tolerance and diff_exp <= tolerance
 
@@ -417,7 +429,7 @@ def _check_internal_double_computation(db, org_id: int, as_of: date) -> dict[str
     # אך אין להם פקודות יומן, ולכן הריצה של 03:45 הכריזה "ok" בזמן ששתי
     # הצלעות האחרות "skipped". אותה תבנית fail-open כמו spent_today=None.
     no_data = (
-        cp_revenue == 0.0 and cp_expense == 0.0
+        cmp_rev == 0.0 and cmp_exp == 0.0
         and direct["revenue"] == 0.0 and direct["expense"] == 0.0
     )
     if no_data:
@@ -436,19 +448,20 @@ def _check_internal_double_computation(db, org_id: int, as_of: date) -> dict[str
         parts = []
         if diff_rev > tolerance:
             parts.append(
-                f"הכנסות: מצטבר-יומי ₪{cp_revenue:.2f} מול חישוב-ישיר ₪{direct['revenue']:.2f} "
+                f"הכנסות: מצטבר-יומי {_money_or_missing(cp_revenue)} מול חישוב-ישיר ₪{direct['revenue']:.2f} "
                 f"(פער ₪{diff_rev:.2f})"
             )
         if diff_exp > tolerance:
             parts.append(
-                f"הוצאות: מצטבר-יומי ₪{cp_expense:.2f} מול חישוב-ישיר ₪{direct['expense']:.2f} "
+                f"הוצאות: מצטבר-יומי {_money_or_missing(cp_expense)} מול חישוב-ישיר ₪{direct['expense']:.2f} "
                 f"(פער ₪{diff_exp:.2f})"
             )
         details_he = "אי-עקביות פנימית בין שתי דרכי החישוב: " + "; ".join(parts)
 
     return {
         "name": "internal_double_computation", "status": status, "details_he": details_he,
-        "cumulative_pl_revenue": round(cp_revenue, 2), "cumulative_pl_expense": round(cp_expense, 2),
+        "cumulative_pl_revenue": None if cp_revenue is None else round(cp_revenue, 2),
+        "cumulative_pl_expense": None if cp_expense is None else round(cp_expense, 2),
         "direct_revenue": direct["revenue"], "direct_expense": direct["expense"],
         "diff_revenue": round(diff_rev, 2), "diff_expense": round(diff_exp, 2),
         "tolerance": tolerance,

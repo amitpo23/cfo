@@ -31,6 +31,25 @@ _ELIAV_SCOPE = {
 }
 
 
+
+@pytest.fixture
+def frozen_view_today(monkeypatch):
+    """The view model reads Open Finance freshness against the real date.
+
+    These fixtures carry an Open Finance balance dated 2026-10-28; against
+    today's date that balance is correctly stale (unknown). Pin the view clock
+    to the snapshot day so the test exercises the number path, not staleness.
+    """
+    from cfo.services.dashboards import view_model
+
+    class _Day(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 10, 28)
+
+    monkeypatch.setattr(view_model, "date", _Day)
+
+
 def _txn(**kwargs):
     defaults = dict(id=None, organization_id=2, account_id=35, date="2026-10-01", amount=1000.0,
                     description="", debtor="", creditor="")
@@ -294,7 +313,7 @@ def _inflow(db, org_id, account_id, external):
     ))
 
 
-def test_the_same_bank_account_is_not_summed_twice(client, fresh_org):
+def test_the_same_bank_account_is_not_summed_twice(client, fresh_org, frozen_view_today):
     chef = fresh_org()
     food = fresh_org()
     office = fresh_org()
@@ -335,7 +354,7 @@ def test_the_same_bank_account_is_not_summed_twice(client, fresh_org):
     assert "פעם אחת" in combined["cash_forecast"]["shared_identity_note"]
 
 
-def test_disagreeing_copies_stay_unknown_and_a_short_number_is_not_an_identity(client, fresh_org):
+def test_disagreeing_copies_stay_unknown_and_a_short_number_is_not_an_identity(client, fresh_org, frozen_view_today):
     chef = fresh_org()
     food = fresh_org()
     office = fresh_org()
