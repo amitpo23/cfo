@@ -19,7 +19,7 @@
 |---|---|---|
 | L0 (לא עטוף) | 4 | `books/transactions/createbatch`, `creditguy/vault/tokenizesingleuse`, `deals/adddeal`, `deals/createremark` |
 | L0\* (מקושר, נכשל תמיד במכוון) | 4 | `creditguy/billing/load`, `crm/data/getentitieshtml`, `billing/generalbilling/openupayterminal`, `billing/recurring/charge` |
-| L1 (עטוף, אפס קריאות) | 3 | `creditguy/gateway/getreferencenumbers`, `billing/payments/multivendorcharge`, `billing/recurring/updatesettings` |
+| L1 (עטוף, אפס קריאות) | 3 | `creditguy/gateway/getreferencenumbers`, `billing/payments/multivendorcharge`, `billing/recurring/updatesettings` _(הערה 29/11/2026: `creditguy/gateway/getreferencenumbers` הוסר מ-API הציבורי של SUMIT ומרצף.)_ |
 | L2 | 0 | — |
 | **L3 (חי בפועל)** | **73** | **87%** |
 

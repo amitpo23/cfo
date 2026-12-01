@@ -469,25 +469,6 @@ class DocumentNumberRequest(BaseModel):
     next_number: Optional[int] = None
 
 
-# ==================== Ticket Models ====================
-
-class TicketRequest(BaseModel):
-    """Create customer service ticket"""
-    subject: str
-    description: str
-    customer_id: Optional[str] = None
-    priority: Optional[Literal["low", "medium", "high", "urgent"]] = "medium"
-    category: Optional[str] = None
-
-
-class TicketResponse(BaseModel):
-    """Ticket response"""
-    ticket_id: str
-    subject: str
-    status: str
-    created_at: datetime
-
-
 # ==================== Company Models ====================
 
 class CompanyRequest(BaseModel):

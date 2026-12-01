@@ -704,14 +704,9 @@ batches portal, and closing remains an owner-only action.
 
 ---
 
-### `get_reference_numbers(transaction_ids: List[str]) -> Dict[str, str]`
+### `get_reference_numbers`
 
-| Field | Value |
-|---|---|
-| Endpoint | `POST /creditguy/gateway/getreferencenumbers/` |
-| Purpose | Retrieve bank reference numbers for multiple gateway transactions |
-| Request body | `{"IDs": [<int>, ...]}` |
-| Returns | `Dict[transaction_id -> reference_number]` (zipped from `ReferenceNumbers_ByID`) |
+Removed from SUMIT's public API on 29/11/2026; removed from Rezef.
 
 ---
 
@@ -905,17 +900,9 @@ batches portal, and closing remains an owner-only action.
 
 ## Customer Service — Tickets
 
-### `create_ticket(ticket: TicketRequest) -> TicketResponse`
+### `create_ticket`
 
-| Field | Value |
-|---|---|
-| Endpoint | `POST /customerservice/tickets/create/` |
-| Purpose | Create a customer service ticket |
-| Transport | **Credentials are sent as query string parameters** (`Credentials.APIKey`, `Credentials.CompanyID`), not in the JSON body — this endpoint differs from all others |
-| Request (query params) | `Subject`, `ContentsText`, `CustomerID`? (int) or `CustomerName`? (string), `Credentials.APIKey`, `Credentials.CompanyID`? |
-| Returns | `TicketResponse` (ticket_id, subject, status="open", created_at) |
-
-**`TicketRequest` fields:** `subject: str`, `description: str`, `customer_id?: str`, `priority?: str`, `category?: str`.
+Removed from SUMIT's public API on 29/11/2026; removed from Rezef.
 
 ---
 

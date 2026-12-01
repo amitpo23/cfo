@@ -49,8 +49,6 @@ from .sumit_models import (
     # General models
     BankAccountVerification, ExchangeRateRequest, ExchangeRateResponse,
     SettingsUpdate, DocumentNumberRequest,
-    # Ticket models
-    TicketRequest, TicketResponse,
     # Company models
     CompanyRequest, CompanyResponse,
     # User models
@@ -200,7 +198,6 @@ PAID_ACTION_ENDPOINTS = frozenset({
     "/creditguy/gateway/beginredirect/",
     "/creditguy/gateway/transaction/",
     "/creditguy/gateway/gettransaction/",
-    "/creditguy/gateway/getreferencenumbers/",
     "/creditguy/billing/process/",
     "/creditguy/billing/getstatus/",
     "/creditguy/vault/tokenize/",
@@ -211,7 +208,6 @@ PAID_ACTION_ENDPOINTS = frozenset({
     "/crm/data/deleteentity/",
     # מייצרת HTML מודפס של הישות — פלט מעובד, אותו סיכון כמו getpdf.
     "/crm/data/getentityprinthtml/",
-    "/customerservice/tickets/create/",
     "/emailsubscriptions/mailinglists/add/",
     "/accounting/general/verifybankaccount/",
     "/accounting/general/updatesettings/",
@@ -309,7 +305,6 @@ class SumitIntegration(BaseIntegration):
     - Credit Card Terminal (CreditGuy Gateway, Vault, Batch Billing)
     - CRM (Data, Schema, Views)
     - Communications (Email lists, SMS, Fax)
-    - Customer Service (Tickets)
     - Website administration (Companies, Users, Permissions)
     """
 
@@ -391,8 +386,8 @@ class SumitIntegration(BaseIntegration):
             endpoint: API endpoint path (e.g. "/accounting/documents/list/")
             method: HTTP method (always POST for SUMIT)
             data: Request body data
-            params: Query parameters (only used by a few endpoints,
-                e.g. /customerservice/tickets/create/)
+            params: Query parameters (rarely used; SUMIT endpoints take a
+                JSON body)
 
         Returns:
             Dict containing the full response envelope
@@ -1964,30 +1959,6 @@ class SumitIntegration(BaseIntegration):
         )
         return data.get("RedirectURL", "")
 
-    async def get_reference_numbers(
-        self,
-        transaction_ids: List[str]
-    ) -> Dict[str, str]:
-        """
-        Get reference numbers for transactions
-        (POST /creditguy/gateway/getreferencenumbers/)
-
-        Args:
-            transaction_ids: List of transaction IDs
-
-        Returns:
-            Dict mapping transaction_id to reference_number
-        """
-        data = await self._post(
-            "/creditguy/gateway/getreferencenumbers/",
-            {"IDs": [self._to_int(t) for t in transaction_ids]}
-        )
-        references = data.get("ReferenceNumbers_ByID") or []
-        return {
-            str(tx_id): str(ref)
-            for tx_id, ref in zip(transaction_ids, references)
-        }
-
     # ==================== Credit Card Terminal - Vault ====================
 
     async def tokenize_card(
@@ -2369,47 +2340,6 @@ class SumitIntegration(BaseIntegration):
             {"FolderID": self._to_int(folder_id)}
         )
         return data.get("Views") or []
-
-    # ==================== Customer Service ====================
-
-    async def create_ticket(self, ticket: TicketRequest) -> TicketResponse:
-        """
-        Create customer service ticket (POST /customerservice/tickets/create/)
-
-        Note: this endpoint takes its parameters as query string values
-        (including credentials), unlike the rest of the API.
-
-        Args:
-            ticket: Ticket details
-
-        Returns:
-            TicketResponse
-        """
-        params: Dict[str, Any] = {
-            "Subject": ticket.subject,
-            "ContentsText": ticket.description,
-        }
-        if ticket.customer_id:
-            customer_id = self._to_int(ticket.customer_id)
-            if isinstance(customer_id, int):
-                params["CustomerID"] = customer_id
-            else:
-                params["CustomerName"] = str(ticket.customer_id)
-        credentials = self._credentials()
-        params["Credentials.APIKey"] = credentials.get("APIKey")
-        if "CompanyID" in credentials:
-            params["Credentials.CompanyID"] = credentials["CompanyID"]
-        data = await self._post(
-            "/customerservice/tickets/create/",
-            {},
-            params=params
-        )
-        return TicketResponse(
-            ticket_id=str(data.get("TicketID", "")),
-            subject=ticket.subject,
-            status="open",
-            created_at=datetime.now(),
-        )
 
     # ==================== Email Subscriptions ====================
 
