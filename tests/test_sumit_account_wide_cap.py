@@ -88,9 +88,14 @@ def _live_request_ceiling(monkeypatch) -> None:
     The minute ceiling is lifted only inside this test so 51 claims can
     happen in one UTC minute. The account function still refuses anything
     above 50.
+
+    The org monthly setting is spread over the days left in the month
+    (W2.3 pacing). It must stay above 80 per day on every day, including
+    the 1st of a 31-day month, or pacing blocks first and the test no
+    longer reaches the account cap. 80 x 31 = 2,480, so 5,000 is enough.
     """
     monkeypatch.setattr(settings, "sumit_environment", "live")
-    monkeypatch.setattr(settings, "sumit_live_monthly_request_limit", 999)
+    monkeypatch.setattr(settings, "sumit_live_monthly_request_limit", 5000)
     monkeypatch.setattr(settings, "sumit_global_requests_per_minute", 80)
     monkeypatch.setattr(settings, "sumit_org_daily_request_limit", 80)
 
@@ -331,6 +336,13 @@ def test_refresh_reaches_sumit_only_after_the_flag_is_enabled(platform_admin,
     """An admin request reaches SUMIT only after the flag is on.
     The cron secret cannot call the route."""
     monkeypatch.setattr(settings, "sumit_automatic_calls_enabled", True)
+    # The route skips an org with no SUMIT key. Give org 1 a fake key so
+    # this test does not depend on a key left behind by an earlier test.
+    monkeypatch.setattr(settings, "sumit_api_key", "test-key")
+    monkeypatch.setattr(
+        "cfo.api.routes.cron._resolve_sumit_key",
+        lambda _db, _org_id: "test-key",
+    )
     reached = {"connector": 0}
 
     class _Client:
