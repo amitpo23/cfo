@@ -1446,14 +1446,20 @@ def _compact_forecast(forecast: dict | None) -> dict | None:
     }
 
 
-async def _get_cash_forecast(db, org_id: int, slug: str | None = None, _today=None, _user_id=None,
-                             **_kwargs) -> dict:
+def _today():
+    """The cash-forecast clock. Tests monkeypatch this; a model-supplied key never reaches it."""
+    from datetime import date
+
+    return date.today()
+
+
+async def _get_cash_forecast(db, org_id: int, slug: str | None = None, _user_id=None, **_kwargs) -> dict:
     """תזרים חזוי 13 שבועות — אותם מספרים כמו לשונית "תזרים חזוי" ב-/d/.
 
     Only a dashboard whose primary organization is the chat's organization (a
     SUPER_ADMIN's reach over every dashboard does not widen what a chat reads),
     and only one the caller may read: the same role check as send_report."""
-    from datetime import date, timedelta
+    from datetime import timedelta
 
     from ..models import ClientDashboard, User
     from .dashboards import multi_entity, view_model
@@ -1476,7 +1482,7 @@ async def _get_cash_forecast(db, org_id: int, slug: str | None = None, _today=No
                        "אפשר לענות רק מהכלים האחרים, ולומר שהתחזית חסרה.",
             "provider_calls": 0,
         }
-    today = _today or date.today()
+    today = _today()
     view = multi_entity.build_dashboard_view(
         db, dashboard, today - timedelta(days=200), today, plan=view_model.plan_payload(db, dashboard.id),
     )

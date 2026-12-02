@@ -9,8 +9,11 @@ import asyncio
 from datetime import date, datetime
 from decimal import Decimal
 
+import pytest
+
 from cfo.database import SessionLocal
 from cfo.models import Account, AccountType, ClientDashboard, User
+from cfo.services import ai_chat_tools
 from cfo.services.ai_chat_tools import TOOLS
 
 
@@ -27,11 +30,16 @@ def _user_id(org_id):
         return db.query(User).filter(User.organization_id == org_id).first().id
 
 
+@pytest.fixture(autouse=True)
+def _frozen_clock(monkeypatch):
+    monkeypatch.setattr(ai_chat_tools, "_today", lambda: date(2026, 10, 26))
+
+
 def _call(org_id, user_org_id=None, **kwargs):
     caller = _user_id(user_org_id if user_org_id is not None else org_id)
     kwargs.setdefault("_user_id", caller)
     with SessionLocal() as db:
-        return asyncio.run(TOOLS["get_cash_forecast"].fn(db, org_id, _today=date(2026, 10, 26), **kwargs))
+        return asyncio.run(TOOLS["get_cash_forecast"].fn(db, org_id, **kwargs))
 
 
 def test_the_tool_is_a_read_tool_open_to_every_role():

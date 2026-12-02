@@ -151,6 +151,14 @@ def _pending_action_envelope(tool, tool_input: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def _model_tool_input(tool_input) -> dict[str, Any]:
+    """The model's tool input minus every `_`-prefixed key.
+
+    Those names are the server's private arguments (`_user_id`, `_channel*`,
+    clocks); the model must not be able to set one the server leaves unset."""
+    return {key: value for key, value in dict(tool_input or {}).items() if not str(key).startswith("_")}
+
+
 def _assert_current_action_envelope(pending_action: dict[str, Any], tool) -> None:
     try:
         current = _pending_action_envelope(
@@ -788,7 +796,7 @@ class AIChatService:
                     # argument" — if a tool_use.input somehow carried its own
                     # _user_id, the real caller identity below always wins,
                     # it's never spoofable from model output.
-                    call_kwargs = dict(block.input)
+                    call_kwargs = _model_tool_input(block.input)
                     if tool.needs_user:
                         call_kwargs["_user_id"] = self.user_id
                     call_kwargs.update(self._channel_kwargs(tool))
@@ -947,7 +955,7 @@ class AIChatService:
             )
             self._assert_chat_policy(execution_decision)
             self._assert_irreversible_approver(msg=msg, tool=tool)
-            call_kwargs = dict(msg.pending_action["input"])
+            call_kwargs = _model_tool_input(msg.pending_action["input"])
             if tool.needs_user:
                 call_kwargs["_user_id"] = self.user_id
                 call_kwargs["_channel"] = self.channel
