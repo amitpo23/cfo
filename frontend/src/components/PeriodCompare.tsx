@@ -8,6 +8,11 @@ export type Figure = {
   source?: string | null;
   as_of?: string | null;
   missing_label?: string | null;
+  /** Range totals only: the sum of the known buckets while ``amount`` stays null. */
+  partial_amount?: number | null;
+  known_periods?: string[];
+  missing_periods?: string[];
+  partial_label_he?: string | null;
 };
 
 export type PeriodRow = {
@@ -94,7 +99,25 @@ function text(figure?: Figure): string {
     if (label.includes('נכון ל-')) return label;
     return `${label} · ${when}`;
   }
-  return new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS', maximumFractionDigits: 0 }).format(figure.amount);
+  return money(figure.amount);
+}
+
+function money(amount: number): string {
+  return new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS', maximumFractionDigits: 0 }).format(amount);
+}
+
+/** A range total. When a bucket is missing it stays null and shows what is known, marked חלקי. */
+function TotalCell({ figure }: { figure?: Figure }) {
+  if (!figure || figure.amount != null || figure.partial_amount == null) return <td>{text(figure)}</td>;
+  return (
+    <td>
+      <span className="text-xs bg-amber-50 text-amber-800 rounded-full px-2 py-0.5">חלקי</span>{' '}
+      ידוע {money(figure.partial_amount)}
+      {figure.missing_periods?.length ? (
+        <span className="mt-1 block text-xs text-stone-500">חסר: {figure.missing_periods.join(', ')}</span>
+      ) : null}
+    </td>
+  );
 }
 
 function stamp(figure?: Figure): string {
@@ -242,12 +265,12 @@ export function PeriodCompareTable({ report, booksFirst = false }: { report: Per
             {report.totals ? (
               <tr className="font-semibold">
                 <td>סיכום להשוואה</td>
-                {booksFirst ? <td>{text(report.totals.books.net)}</td> : <td>{text(report.totals.budget.net)}</td>}
-                <td>{text(report.totals.bank.net)}</td>
-                {booksFirst ? <td>{text(report.totals.budget.net)}</td> : <td>{text(report.totals.books.net)}</td>}
+                {booksFirst ? <TotalCell figure={report.totals.books.net} /> : <TotalCell figure={report.totals.budget.net} />}
+                <TotalCell figure={report.totals.bank.net} />
+                {booksFirst ? <TotalCell figure={report.totals.budget.net} /> : <TotalCell figure={report.totals.books.net} />}
                 <td />
                 <td />
-                {booksFirst ? <td>{text(report.totals.books.net)}</td> : null}
+                {booksFirst ? <TotalCell figure={report.totals.books.net} /> : null}
               </tr>
             ) : null}
           </tbody>
