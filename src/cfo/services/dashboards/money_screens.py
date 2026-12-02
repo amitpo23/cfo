@@ -225,6 +225,10 @@ def withhold_profit(figure: dict | None, reason: str) -> dict | None:
     copied = dict(figure)
     copied["amount"] = None
     copied["missing_label"] = reason
+    # A withheld profit is not "known in part" either.
+    for key in ("partial_amount", "partial_label_he"):
+        if key in copied:
+            copied[key] = None
     return copied
 
 

@@ -435,46 +435,51 @@ def _budget_span(plan: dict, lo: date, hi: date, *, as_of: date) -> dict:
     }
 
 
-def _sum_known(figures: list[dict], *, gap_is_missing: bool) -> dict:
+def _sum_known(figures: list[tuple[str, dict]], *, gap_is_missing: bool) -> dict:
+    """Sum labelled bucket figures. A gap keeps ``amount`` null when it is missing.
+
+    ``partial_amount`` is the sum of the known buckets (null when none is known),
+    with the labels in ``known_periods`` and ``missing_periods``. It is shown as
+    "ידוע חלקית", never as the range total.
+    """
     total = Decimal("0")
-    known = False
-    missing = False
+    known_periods = []
+    missing_periods = []
     source = None
     as_of = None
-    for figure in figures:
-        if figure.get("amount") is None:
-            missing = True
-            source = source or figure.get("source")
-            as_of = as_of or figure.get("as_of")
-            continue
-        total += Decimal(str(figure["amount"]))
-        known = True
+    for label, figure in figures:
         source = source or figure.get("source")
         as_of = as_of or figure.get("as_of")
-    if not known or (missing and gap_is_missing):
-        return _figure(None, source=source or "plan.budgetLines", as_of=as_of, missing_label="חסר בחלק מהטווח. לא הוזן 0.")
-    return _figure(total, source=source or "plan.budgetLines", as_of=as_of, missing_label=None)
+        if figure.get("amount") is None:
+            missing_periods.append(label)
+            continue
+        total += Decimal(str(figure["amount"]))
+        known_periods.append(label)
+    partial = total if known_periods else None
+    if not known_periods or (missing_periods and gap_is_missing):
+        out = _figure(None, source=source or "plan.budgetLines", as_of=as_of, missing_label="חסר בחלק מהטווח. לא הוזן 0.")
+    else:
+        out = _figure(total, source=source or "plan.budgetLines", as_of=as_of, missing_label=None)
+    out["partial_amount"] = None if partial is None else _q(partial)
+    out["known_periods"] = known_periods
+    out["missing_periods"] = missing_periods
+    out["partial_label_he"] = (
+        f"ידוע חלקית: {out['partial_amount']:,.2f} ₪; חסר: {', '.join(missing_periods)}"
+        if out["amount"] is None and partial is not None else None
+    )
+    return out
 
 
 def _totals(periods: list[dict]) -> dict:
     elapsed = [period for period in periods if period.get("elapsed")]
-    budget_periods = elapsed or []
+
+    def side(group: str, key: str, *, gap_is_missing: bool) -> dict:
+        return _sum_known([(period["label"], period[group][key]) for period in elapsed], gap_is_missing=gap_is_missing)
+
     return {
-        "budget": {
-            "revenue": _sum_known([period["budget"]["revenue"] for period in budget_periods], gap_is_missing=False),
-            "costs": _sum_known([period["budget"]["costs"] for period in budget_periods], gap_is_missing=False),
-            "net": _sum_known([period["budget"]["net"] for period in budget_periods], gap_is_missing=False),
-        },
-        "books": {
-            "revenue": _sum_known([period["books"]["revenue"] for period in elapsed], gap_is_missing=True),
-            "costs": _sum_known([period["books"]["costs"] for period in elapsed], gap_is_missing=True),
-            "net": _sum_known([period["books"]["net"] for period in elapsed], gap_is_missing=True),
-        },
-        "bank": {
-            "in": _sum_known([period["bank"]["in"] for period in elapsed], gap_is_missing=True),
-            "out": _sum_known([period["bank"]["out"] for period in elapsed], gap_is_missing=True),
-            "net": _sum_known([period["bank"]["net"] for period in elapsed], gap_is_missing=True),
-        },
+        "budget": {key: side("budget", key, gap_is_missing=False) for key in ("revenue", "costs", "net")},
+        "books": {key: side("books", key, gap_is_missing=True) for key in ("revenue", "costs", "net")},
+        "bank": {key: side("bank", key, gap_is_missing=True) for key in ("in", "out", "net")},
     }
 
 

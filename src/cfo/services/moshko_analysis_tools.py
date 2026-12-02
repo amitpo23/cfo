@@ -192,6 +192,10 @@ def _fig(figure: dict | None) -> dict:
     out = {"amount": figure.get("amount")}
     if figure.get("missing_label"):
         out["missing_label"] = figure["missing_label"]
+    if figure.get("missing_periods"):
+        # A range total with a gap: what is known, and which buckets are missing.
+        for key in ("partial_amount", "known_periods", "missing_periods", "partial_label_he"):
+            out[key] = figure.get(key)
     return out
 
 
