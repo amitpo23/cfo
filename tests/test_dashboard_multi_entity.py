@@ -1,13 +1,13 @@
 """One dashboard, more than one organization. No provider calls."""
 import ast
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
 from cfo.database import SessionLocal
 from cfo.models import (
     BankTransaction, ClientDashboard, DashboardEntity, DashboardMember, Invoice,
-    InvoiceStatus, SumitCompany, User,
+    InvoiceStatus, OrganizationMembership, SumitCompany, User, UserRole,
 )
 
 
@@ -310,3 +310,49 @@ def test_closed_months_apply_to_the_primary_entity_only():
     assert primary_plan == plan and primary_plan is not plan
     assert _plan_for(plan, False) == {"statusRules": [{"id": "r"}]}
     assert _plan_for(None, False) is None
+
+
+def test_an_admin_of_the_primary_entity_only_does_not_open_the_related_entity(client, fresh_org):
+    """#110 closed the membership path; the primary-admin path is the same boundary.
+    An admin of the chef's file only, with no role in Food Group, must not read Food
+    Group's books through a dashboard that has no office."""
+    from cfo.auth import create_access_token
+
+    chef = fresh_org()
+    food = fresh_org()
+    office = fresh_org()
+    dashboard_id = _create(client, chef["headers"], chef["org_id"], "primary-admin-only")
+    with SessionLocal() as db:
+        db.add(DashboardEntity(
+            dashboard_id=dashboard_id, organization_id=food["org_id"],
+            label="פוד גרופ", role="related",
+        ))
+        _roster(db, office["org_id"], chef["org_id"], "השף")
+        _roster(db, office["org_id"], food["org_id"], "פוד גרופ")
+        _books(db, food["org_id"], "40.00", None, "-200.00", "ספק")
+        colleague = User(
+            organization_id=chef["org_id"], email=f"chef-colleague-{chef['org_id']}@example.com",
+            password_hash="x", full_name="Chef Colleague", role=UserRole.ADMIN,
+            is_active=True, token_version=0,
+        )
+        db.add(colleague)
+        db.flush()
+        db.add(OrganizationMembership(
+            organization_id=chef["org_id"], user_id=colleague.id, role=UserRole.ADMIN,
+            status="active", created_at=datetime.now(timezone.utc), updated_at=datetime.now(timezone.utc),
+        ))
+        db.commit()
+        assert db.get(ClientDashboard, dashboard_id).office_organization_id is None
+        headers = {"Authorization": f"Bearer {create_access_token({'sub': str(colleague.id)})}"}
+
+    view = client.get(f"/api/dashboards/{dashboard_id}/view", headers=headers,
+                      params={"start": "2026-08-01", "end": "2026-08-31"})
+    assert view.status_code == 404
+    assert client.get(f"/api/dashboards/{dashboard_id}", headers=headers).status_code == 404
+    listed = client.get("/api/dashboards", headers=headers)
+    assert listed.status_code == 200
+    assert dashboard_id not in [item["id"] for item in listed.json()["dashboards"]]
+
+    # The chef's own admin is still the owner of a one-entity dashboard.
+    own = _create(client, headers, chef["org_id"], "primary-admin-own")
+    assert client.get(f"/api/dashboards/{own}", headers=headers).status_code == 200
