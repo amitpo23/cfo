@@ -1872,7 +1872,6 @@ async def _email_report(
 ) -> dict:
     from datetime import date
     import calendar
-    from dateutil.relativedelta import relativedelta
     from ..config import settings
     from ..models import Contact, Organization
     from .email_sender import send_email_smtp
@@ -1902,13 +1901,16 @@ async def _email_report(
     xlsx_subtype = "vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
     if report_type == "profit_loss":
-        months = period_months or 6
-        end_date = date.today()
-        start_date = end_date - relativedelta(months=months)
-        report = svc.generate_profit_loss(org_id, start_date, end_date, compare_previous=False)
-        excel_bytes = svc.export_profit_loss_excel(report)
-        period_label = f"{start_date.isoformat()} עד {end_date.isoformat()}"
-        filename = f"רווח-והפסד-{end_date.strftime('%Y-%m')}.xlsx"
+        # מקור אחד: אותו get_pnl (period_payload) של הצ'אט ומסך /pnl — אותו
+        # חלון מעוגל-לרבעון, אותם סכומים, בלי שורת הערכת מס.
+        from .moshko_analysis_tools import get_pnl
+        from .pnl_excel_export import export_pnl_payload_excel
+        pnl = await get_pnl(db, org_id, months=period_months)
+        if pnl.get("error"):
+            return {"status": "failed", "message": pnl["error"]}
+        excel_bytes = export_pnl_payload_excel(pnl)
+        period_label = f"{pnl['period']['start']} עד {pnl['period']['end']}"
+        filename = f"רווח-והפסד-{pnl['period']['end'][:7]}.xlsx"
     elif report_type == "balance_sheet":
         if year and month:
             as_of = date(year, month, calendar.monthrange(year, month)[1])
@@ -4606,7 +4608,7 @@ TOOLS: dict[str, ChatTool] = {
                 },
                 "period_months": {
                     "type": "integer",
-                    "description": "P&L: חודשים אחורה (ברירת מחדל 6). תזרים: חודשי חיזוי קדימה (ברירת מחדל 12).",
+                    "description": "P&L: חודשים אחורה (ברירת מחדל 6; תחילת התקופה מעוגלת לתחילת רבעון, כמו get_pnl). תזרים: חודשי חיזוי קדימה (ברירת מחדל 12).",
                 },
                 "year": {"type": "integer", "description": "מאזן: שנה ל'נכון ל-תאריך' (ברירת מחדל: היום)"},
                 "month": {"type": "integer", "description": "מאזן: חודש ל'נכון ל-תאריך' (ברירת מחדל: היום)"},
