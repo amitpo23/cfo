@@ -5,8 +5,9 @@ Thin, bounded wrappers over the exact functions the screens read:
 * ``build_balance_sheet`` (the call behind the dashboard balance-sheet tab)
 * ``period_payload`` (the one payload behind /pnl, /budget, /cashflow and /d)
 
-Moshko and the screens therefore give the same number. Code computes, the model
-explains. Nothing here reaches SUMIT or Open Finance (``provider_calls`` is 0),
+Ratios and the P&L books figures come from ``metrics`` (U4), the one module
+every screen and channel is meant to read. Moshko and the screens therefore
+give the same number. Code computes, the model explains. Nothing here reaches SUMIT or Open Finance (``provider_calls`` is 0),
 states pass through as they are (withheld profit, ``unknown``, ``compared``,
 ``missing_label``), and an unknown input is a null with a Hebrew reason, never 0.
 
@@ -19,16 +20,15 @@ import re
 from calendar import monthrange
 from datetime import date
 from itertools import islice
-from typing import Any
 
+from . import metrics
 from .dashboards.balance_sheet import build_balance_sheet
 from .dashboards.period_compare import iter_buckets, period_payload
+from .metrics import BALANCE_SOURCE, PERIOD_SOURCE
 
 MAX_LINES = 10
 MAX_BUCKETS = 24
 GRAINS = ("month", "quarter", "year")
-BALANCE_SOURCE = "dashboards.balance_sheet.build_balance_sheet"
-PERIOD_SOURCE = "dashboards.period_compare.period_payload"
 RATIO_SOURCE = f"{BALANCE_SOURCE} + {PERIOD_SOURCE}"
 _DATE_HINT = "YYYY-MM-DD"
 
@@ -261,81 +261,13 @@ async def compare_periods(db, org_id: int, *, start: str | None = None, end: str
 
 # ---------------------------------------------------------------- ratios
 
-def _ratio(label_he: str, num_label: str, den_label: str, numerator, denominator, *, source: str,
-           as_of: str | None, reason_if_unknown: str | None = None, note_he: str | None = None) -> dict:
-    out: dict[str, Any] = {
-        "label_he": label_he,
-        "value": None,
-        "numerator": {"label": num_label, "amount": numerator},
-        "denominator": {"label": den_label, "amount": denominator},
-        "source": source,
-        "as_of": as_of,
-        "reason_he": None,
-    }
-    if reason_if_unknown:
-        out["reason_he"] = reason_if_unknown
-    elif numerator is None or denominator is None:
-        out["reason_he"] = "אחד הנתונים חסר ולכן היחס לא ידוע. חסר אינו אפס."
-    elif denominator == 0:
-        out["reason_he"] = "המכנה הוא אפס ולכן אי אפשר לחשב את היחס."
-    else:
-        out["value"] = round(numerator / denominator, 4)
-        if note_he:
-            out["note_he"] = note_he
-    return out
-
-
 def _balance_ratios(sheet: dict, as_of: str) -> dict:
-    status = sheet.get("status")
-    block = None
-    if status == "compared":
-        block = ("שני מקורות (פורטל וספרים) מוצגים זה לצד זה ואין לבחור ביניהם בשם המשתמש. "
-                 "יש להסביר את ההפרש לפני חישוב יחס.")
-    elif status == "unknown":
-        block = sheet.get("message") or "המאזן לא ידוע לתאריך הזה."
-    elif status != "ready":
-        block = sheet.get("message") or "המאזן חלקי ולכן היחס לא ידוע. חסר אינו אפס."
-    elif sheet.get("balanced") is False:
-        block = sheet.get("message") or "המאזן אינו מאוזן ולכן אי אפשר להסתמך על היחס."
-    liabilities = (sheet.get("liabilities") or {}).get("total")
-    equity = (sheet.get("equity") or {}).get("total")
-    if block is None and isinstance(equity, (int, float)) and equity < 0:
-        block = "ההון העצמי שלילי — יחס חוב להון אינו בר-פירוש"
-    source = sheet.get("basis") or BALANCE_SOURCE
-    debt = _ratio(
-        "יחס חוב להון", "התחייבויות", "הון עצמי", liabilities, equity,
-        source=source, as_of=as_of, reason_if_unknown=block,
-    )
-    current = _ratio(
-        "יחס שוטף", "נכסים שוטפים", "התחייבויות שוטפות", None, None,
-        source=BALANCE_SOURCE, as_of=as_of,
-        reason_if_unknown="המאזן ברצף אינו מפריד בין שוטף ללא שוטף, ולכן אין נכסים או התחייבויות שוטפים. לא הומצא פיצול.",
-    )
-    return {"current_ratio": current, "debt_to_equity": debt}
+    return {"current_ratio": metrics.current_ratio(sheet, as_of),
+            "debt_to_equity": metrics.debt_to_equity(sheet, as_of)}
 
 
 def _period_ratios(payload: dict) -> dict:
-    books = (payload.get("totals") or {}).get("books") or {}
-    revenue = (books.get("revenue") or {})
-    net = (books.get("net") or {})
-    claim = payload.get("profit_claim") or {}
-    block = None
-    if claim.get("allowed") is False:
-        block = claim.get("reason_he") or "אי אפשר לטעון רווח כרגע."
-    elif net.get("amount") is None:
-        block = net.get("missing_label") or revenue.get("missing_label")
-    margin = _ratio(
-        "שולי רווח נקי (לפני מס, נטו ממע\"מ, מצד הספרים)", "רווח בספרים", "הכנסות בספרים",
-        net.get("amount"), revenue.get("amount"),
-        source=books.get("source") or PERIOD_SOURCE, as_of=payload.get("end"),
-        reason_if_unknown=block,
-    )
-    gross = _ratio(
-        "שולי רווח גולמי", "הכנסות פחות עלות המכר", "הכנסות", None, revenue.get("amount"),
-        source=PERIOD_SOURCE, as_of=payload.get("end"),
-        reason_if_unknown="הספרים אינם מפרידים עלות מכר מהוצאות תפעול, ולכן אין רווח גולמי. לא הומצא פיצול.",
-    )
-    return {"gross_margin": gross, "net_margin": margin}
+    return {"gross_margin": metrics.gross_margin(payload), "net_margin": metrics.net_margin(payload)}
 
 
 async def get_financial_ratios(db, org_id: int, *, as_of: str | None = None, start: str | None = None,
@@ -463,7 +395,11 @@ async def get_pnl(db, org_id: int, *, months: int | None = None, start: str | No
         **({"period_note_he": " ".join(notes)} if notes else {}),
         "basis_he": ("רווח לפני מס, נטו ממע\"מ, מצד הספרים (חשבוניות, חשבוניות ספק והוצאות שתויקו ברצף). "
                      "פקודות יומן ידניות או מיובאות אינן כלולות. מס אינו מוערך כאן."),
-        "books": _fig_group(totals.get("books"), ("revenue", "costs", "net")),
+        "books": {
+            "revenue": _fig(metrics.revenue(payload)),
+            "costs": _fig(metrics.costs(payload)),
+            "net": _fig(metrics.net_before_tax(payload)),
+        },
         "books_by_period": [_bucket_books(p) for p in payload.get("periods") or []],
         "cash_label_he": "תזרים בנק (תנועות BOOKED). זהו מזומן ולא רווח.",
         "cash": _fig_group(totals.get("cash"), ("in", "out", "net")),
