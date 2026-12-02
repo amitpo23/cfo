@@ -108,7 +108,10 @@ def update_dashboard(db, user: User, dashboard_id: int, changes: dict) -> Client
 def role_for(db, user: User | None, row: ClientDashboard) -> str | None:
     if user is None or row is None:
         return None
-    if _can_access_org(db, user, row.primary_organization_id, row.office_organization_id):
+    if _can_access_org(db, user, row.primary_organization_id, row.office_organization_id) and all(
+        _can_access_org(db, user, org_id, None if org_id == row.office_organization_id else row.office_organization_id)
+        for org_id in _related_org_ids(db, row)
+    ):
         return "owner"
     member = (
         db.query(DashboardMember)
@@ -119,6 +122,16 @@ def role_for(db, user: User | None, row: ClientDashboard) -> str | None:
         if member.role in READ_ROLES:
             return member.role
     return _membership_role_for_dashboard(db, user, row)
+
+
+def _related_org_ids(db, row: ClientDashboard) -> list[int]:
+    """Entity organizations other than the primary. Admin of the primary alone does
+    not own a dashboard that also reads another entity's books."""
+    org_ids = []
+    for entity in db.query(DashboardEntity).filter_by(dashboard_id=row.id):
+        if entity.organization_id != row.primary_organization_id and entity.organization_id not in org_ids:
+            org_ids.append(entity.organization_id)
+    return org_ids
 
 
 def _membership_role_for_dashboard(db, user: User, row: ClientDashboard) -> str | None:
