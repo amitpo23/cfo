@@ -44,7 +44,8 @@ interface ExecutiveSummary {
   financial_snapshot?: {
     revenue_mtd?: number;
     expenses_mtd?: number;
-    net_income_mtd?: number;
+    net_income_mtd?: number | null;
+    net_income_before_tax_mtd?: number | null;
     cash_balance?: number;
   };
   highlights?: string[];
@@ -260,9 +261,9 @@ export const KPIDashboard: React.FC = () => {
               <p className="text-2xl font-bold">{formatCurrency(execSummary.expenses ?? snapshot.expenses_mtd)}</p>
             </div>
             <div>
-              <p className="text-blue-100 text-sm">רווח נקי</p>
-              <p className={`text-2xl font-bold ${safeNumber(execSummary.net_income ?? snapshot.net_income_mtd) >= 0 ? 'text-green-300' : 'text-red-300'}`}>
-                {formatCurrency(execSummary.net_income ?? snapshot.net_income_mtd)}
+              <p className="text-blue-100 text-sm">רווח לפני מס</p>
+              <p className={`text-2xl font-bold ${safeNumber(snapshot.net_income_before_tax_mtd) >= 0 ? 'text-green-300' : 'text-red-300'}`}>
+                {snapshot.net_income_before_tax_mtd == null ? 'חסר' : formatCurrency(snapshot.net_income_before_tax_mtd)}
               </p>
             </div>
             <div>
@@ -270,8 +271,8 @@ export const KPIDashboard: React.FC = () => {
               <p className="text-2xl font-bold">{formatPercent(execSummary.gross_margin)}</p>
             </div>
             <div>
-              <p className="text-blue-100 text-sm">רווח נקי %</p>
-              <p className="text-2xl font-bold">{formatPercent(execSummary.net_margin)}</p>
+              <p className="text-blue-100 text-sm">מס</p>
+              <p className="text-2xl font-bold">מס לא חושב</p>
             </div>
             <div>
               <p className="text-blue-100 text-sm">יתרת מזומן</p>

@@ -864,11 +864,12 @@ def reports_profit_loss(start_date: str, end_date: str, export_path: str):
         console.print(table2)
         
         # סיכום
-        summary_style = "green" if report.net_income >= 0 else "red"
+        summary_style = "green" if report.net_income_before_tax >= 0 else "red"
         summary = f"""
 [bold]רווח גולמי:[/bold] ₪{report.gross_profit:,.0f} ({report.gross_margin:.1f}%)
 [bold]רווח תפעולי:[/bold] ₪{report.operating_income:,.0f} ({report.operating_margin:.1f}%)
-[bold]רווח נקי:[/bold] [{summary_style}]₪{report.net_income:,.0f}[/{summary_style}] ({report.net_margin:.1f}%)
+[bold]רווח לפני מס:[/bold] [{summary_style}]₪{report.net_income_before_tax:,.0f}[/{summary_style}]
+[bold]מס:[/bold] {report.tax_note_he}
         """
         console.print(Panel(summary.strip(), title="סיכום", border_style=summary_style))
         

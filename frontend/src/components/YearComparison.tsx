@@ -17,7 +17,7 @@ const METRIC_LABELS: Record<string, string> = {
   expenses: 'הוצאות',
   gross_profit: 'רווח גולמי',
   operating_income: 'רווח תפעולי',
-  net_income: 'רווח נקי',
+  net_income_before_tax: 'רווח לפני מס',
 };
 
 const YearComparison: React.FC<Props> = ({ darkMode }) => {

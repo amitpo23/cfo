@@ -302,14 +302,18 @@ async def get_financial_summary(
         "monthly": {
             "revenue": monthly_pl.total_revenue,
             "expenses": monthly_pl.total_expenses,
+            "net_income_before_tax": monthly_pl.net_income_before_tax,
+            # מס לא חושב — אין רווח אחרי-מס (honest-null)
             "net_income": monthly_pl.net_income,
             "gross_margin": monthly_pl.gross_margin
         },
         "yearly": {
             "revenue": yearly_pl.total_revenue,
             "expenses": yearly_pl.total_expenses,
+            "net_income_before_tax": yearly_pl.net_income_before_tax,
             "net_income": yearly_pl.net_income,
-            "net_margin": yearly_pl.net_margin
+            "net_margin": yearly_pl.net_margin,
+            "tax_note_he": yearly_pl.tax_note_he
         },
         "balance": {
             "total_assets": balance_sheet.total_assets,

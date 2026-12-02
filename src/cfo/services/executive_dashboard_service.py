@@ -59,8 +59,11 @@ class ExecutiveDashboardService:
             "total_expenses": float(pl.total_expenses or 0),
             "gross_profit": float(pl.gross_profit or 0),
             "operating_income": float(pl.operating_income or 0),
-            "net_income": float(pl.net_income or 0),
-            "net_margin": float(pl.net_margin or 0),
+            "net_income_before_tax": float(pl.net_income_before_tax or 0),
+            # מס לא חושב — אין רווח נקי אחרי-מס ולא שוליו (honest-null)
+            "net_income": None,
+            "net_margin": None,
+            "tax_note_he": pl.tax_note_he,
         }
 
     # 2. פערי התאמת בנקים
