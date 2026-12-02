@@ -296,11 +296,13 @@ def _balance_ratios(sheet: dict, as_of: str) -> dict:
     elif status != "ready":
         block = sheet.get("message") or "המאזן חלקי ולכן היחס לא ידוע. חסר אינו אפס."
     elif sheet.get("balanced") is False:
-        block = sheet.get("message") or "המאזן אינו מאוזן ולכן אי אפשר להסתמך על היחס."
+        block = "המאזן אינו מאוזן ולכן אי אפשר להסתמך על היחס."
     liabilities = (sheet.get("liabilities") or {}).get("total")
     equity = (sheet.get("equity") or {}).get("total")
     if block is None and isinstance(equity, (int, float)) and equity < 0:
         block = "ההון העצמי שלילי — יחס חוב להון אינו בר-פירוש"
+    if block is None and isinstance(liabilities, (int, float)) and liabilities < 0:
+        block = "סך ההתחייבויות שלילי (יתרת חובה) — יחס חוב להון אינו בר-פירוש"
     source = sheet.get("basis") or BALANCE_SOURCE
     debt = _ratio(
         "יחס חוב להון", "התחייבויות", "הון עצמי", liabilities, equity,
