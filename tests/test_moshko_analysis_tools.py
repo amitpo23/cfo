@@ -449,6 +449,55 @@ def test_negative_equity_gives_null_with_inputs_kept(fresh_org, monkeypatch):
     assert de["denominator"]["amount"] == -40.0
 
 
+def test_negative_liabilities_give_null_with_inputs_kept(fresh_org, monkeypatch):
+    org_id = fresh_org()["org_id"]
+    _patch_sheet(monkeypatch, _fake_sheet(liabilities=-1000.0, equity=1500.0))
+    de = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+              start="2026-01-01", end="2026-01-31")["ratios"]["debt_to_equity"]
+    assert de["value"] is None
+    assert de["reason_he"] == "סך ההתחייבויות שלילי (יתרת חובה) — יחס חוב להון אינו בר-פירוש"
+    assert de["numerator"]["amount"] == -1000.0
+    assert de["denominator"]["amount"] == 1500.0
+
+
+def test_unbalanced_sheet_reason_names_the_imbalance(fresh_org, monkeypatch):
+    org_id = fresh_org()["org_id"]
+    _patch_sheet(monkeypatch, _fake_sheet(balanced=False, message="ייצוא שהועלה מפורטל SUMIT."))
+    de = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+              start="2026-01-01", end="2026-01-31")["ratios"]["debt_to_equity"]
+    assert de["value"] is None
+    assert de["reason_he"] == "המאזן אינו מאוזן ולכן אי אפשר להסתמך על היחס."
+
+
+def test_books_with_a_debit_balance_liability_give_null_not_a_negative_ratio(fresh_org):
+    org_id = fresh_org()["org_id"]
+    _seed_books(org_id)
+    with SessionLocal() as db:
+        ledger_service.set_opening_balances(db, org_id, date(2026, 1, 1), [
+            {"account": "1200", "debit": 50000, "credit": 0},
+            {"account": "2100", "debit": 3000, "credit": 0},
+            {"account": "3000", "debit": 0, "credit": 53000},
+        ])
+        bs = build_balance_sheet(db, org_id, date(2026, 3, 31))
+    assert bs["status"] == "ready" and bs["balanced"] is True
+    assert bs["liabilities"]["total"] < 0 < bs["equity"]["total"]
+    de = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+              start="2026-01-01", end="2026-01-31")["ratios"]["debt_to_equity"]
+    assert de["value"] is None
+    assert "שלילי" in de["reason_he"]
+
+
+def test_credit_nature_sections_are_positive_and_give_a_positive_ratio(fresh_org):
+    org_id = fresh_org()["org_id"]
+    _seed_books(org_id)
+    with SessionLocal() as db:
+        bs = build_balance_sheet(db, org_id, date(2026, 3, 31))
+    assert bs["liabilities"]["total"] > 0 and bs["equity"]["total"] > 0
+    de = _run("get_financial_ratios", org_id, as_of="2026-03-31",
+              start="2026-01-01", end="2026-01-31")["ratios"]["debt_to_equity"]
+    assert de["value"] > 0
+
+
 def test_a_model_supplied_today_is_ignored(fresh_org):
     org_id = fresh_org()["org_id"]
     result = _run("compare_periods", org_id, start="2026-01-01", end="2026-01-31",
