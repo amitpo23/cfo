@@ -72,8 +72,11 @@ class BankReportService:
                 "gross_profit": float(pl.gross_profit or 0),
                 "gross_margin": float(pl.gross_margin or 0),
                 "operating_income": float(pl.operating_income or 0),
-                "net_income": float(pl.net_income or 0),
-                "net_margin": float(pl.net_margin or 0),
+                "net_income_before_tax": float(pl.net_income_before_tax or 0),
+                # מס לא חושב — אין רווח נקי אחרי-מס ולא שוליו (honest-null)
+                "net_income": None,
+                "net_margin": None,
+                "tax_note_he": pl.tax_note_he,
             },
             "balance_sheet": {
                 "total_assets": balance["total_assets"],
@@ -146,8 +149,8 @@ class BankReportService:
         line("רווח גולמי", pl["gross_profit"])
         line("שולי רווח גולמי", pl["gross_margin"], percent)
         line("רווח תפעולי", pl["operating_income"])
-        line("רווח נקי", pl["net_income"])
-        line("שולי רווח נקי", pl["net_margin"], percent)
+        line("רווח לפני מס", pl["net_income_before_tax"])
+        line("מס", pl["tax_note_he"], "@")
         row += 1
 
         bs = report["balance_sheet"]

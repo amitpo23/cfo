@@ -202,9 +202,10 @@ def test_balance_sheet_is_balanced_note_labels_it_structural_not_independent(fre
     assert "בלתי-תלוי" in bs.is_balanced_note
 
 
-def test_balance_sheet_cross_check_compares_pretax_ledger_to_independent_posttax_pl(fresh_org):
+def test_balance_sheet_cross_check_compares_pretax_ledger_to_independent_pretax_pl(fresh_org):
     """הבדיקה הבלתי-תלויה האמיתית (לא is_balanced הטאוטולוגי): עודפים
-    לפני-מס מהפנקס הנגזר מול רווח נקי אחרי-מס מחישוב P&L נפרד לגמרי."""
+    לפני-מס מהפנקס הנגזר מול רווח לפני מס מחישוב P&L נפרד לגמרי.
+    מס לא חושב — אין השוואה מול "אחרי-מס" מוערך (לשעבר 23%)."""
     org_id = fresh_org()["org_id"]
     db = SessionLocal()
     try:
@@ -216,10 +217,10 @@ def test_balance_sheet_cross_check_compares_pretax_ledger_to_independent_posttax
 
     assert bs.cross_check is not None
     assert bs.cross_check["ledger_retained_earnings_pretax"] == 600.0
-    posttax = bs.cross_check["independent_net_income_posttax"]
-    assert bs.cross_check["delta"] == round(600.0 - posttax, 2)
-    # רווח חייב חיובי (600 לפני מס) -> נטו אחרי-מס נמוך יותר, לא שווה.
-    assert posttax < 600.0
+    assert "independent_net_income_posttax" not in bs.cross_check
+    pretax = bs.cross_check["independent_net_income_pretax"]
+    assert pretax == 600.0
+    assert bs.cross_check["delta"] == 0.0
 
 
 # --------------------------------------------------------------------- #

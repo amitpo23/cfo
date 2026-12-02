@@ -1605,15 +1605,19 @@ async def _get_tax_estimate(
     today = date.today()
     y = year or today.year
     m = month or today.month
+    from .tax_service import TAX_RATES
     advance = TaxComplianceService(db, org_id).calculate_tax_advance(y, m)
+    rate = TAX_RATES['corporate_tax']
     return {
+        "is_estimate": True,
+        "assumed_tax_rate": rate,
         "period": advance.period,
         "due_date": advance.due_date,
         "calculated_amount": advance.calculated_amount,
         "previous_payments": advance.previous_payments,
         "remaining_amount": advance.remaining_amount,
         "payment_status": advance.payment_status,
-        "method": "רווח שנתי מוערך × שיעור מס חברות ÷ 12",
+        "method": f"אומדן בהנחה: רווח שנתי מוערך × {rate:.0%} (שיעור מס חברות) ÷ 12",
         "caveat": (
             "אומדן גס — ללא מדרגות מס ליחיד, ללא נתוני שומה; לחישוב מחייב "
             "יש לפנות לרו\"ח."

@@ -142,7 +142,7 @@ class ComplianceReport:
 # שיעורי מס בישראל (2024)
 TAX_RATES = {
     'vat': 0.18,  # 18% מע"מ (החל מ-1 בינואר 2025)
-    'corporate_tax': 0.23,  # 23% מס חברות
+    'corporate_tax': 0.23,  # 23% מס חברות — הנחה לאומדן get_tax_estimate בלבד
     'withholding_supplier': 0.30,  # 30% ניכוי ספקים (ללא אישור)
     'withholding_contractor': 0.20,  # 20% ניכוי קבלנים
     'social_security_employee': 0.12,  # ביטוח לאומי עובד (משוקלל)
@@ -284,7 +284,7 @@ class TaxComplianceService:
             remaining_amount=max(0, monthly_advance - previous),
             payment_status=status,
             calculation_basis=f"רווח שנתי משוער: ₪{annual_profit:,.0f} × 23% ÷ 12",
-            notes="מבוסס על רווח שנה קודמת + התאמות"
+            notes="אומדן בהנחת שיעור מס חברות 23% — לא חישוב מחייב; המקדמה בפועל לפי השיעור שקבע פקיד השומה"
         )
     
     def generate_withholding_report(
@@ -373,18 +373,19 @@ class TaxComplianceService:
             elif due <= end_date:
                 upcoming.append(item)
 
-        # מקדמות מס -- נגזר מ-calculate_tax_advance (מבוסס P&L אמיתי מה-ledger)
+        # מקדמות מס -- המועד בלבד. הסכום לא מחושב: calculate_tax_advance הוא
+        # אומדן 23% מפורש (כלי get_tax_estimate) ואינו ממוחזר ללוח (honest-null).
         for m in range(months_ahead + 1):
             month_date = today + timedelta(days=m * 30)
             due = date(month_date.year, month_date.month, 15)
-            advance = self.calculate_tax_advance(month_date.year, month_date.month)
 
             item = {
                 'type': 'TAX_ADVANCE',
                 'type_hebrew': 'מקדמות מס',
                 'period': f"{month_date.year}-{month_date.month:02d}",
                 'due_date': due.isoformat(),
-                'estimated_amount': round(advance.remaining_amount, 2),
+                'estimated_amount': None,
+                'note': 'מס לא חושב — סכום המקדמה לפי שיעור שקבע פקיד השומה',
                 'status': 'pending'
             }
 
@@ -418,7 +419,8 @@ class TaxComplianceService:
         upcoming.sort(key=lambda x: x['due_date'])
         overdue.sort(key=lambda x: x['due_date'])
         
-        total_upcoming = sum(item['estimated_amount'] for item in upcoming)
+        total_upcoming = sum(item['estimated_amount'] for item in upcoming
+                             if item['estimated_amount'] is not None)
         
         return TaxCalendar(
             upcoming_deadlines=upcoming,

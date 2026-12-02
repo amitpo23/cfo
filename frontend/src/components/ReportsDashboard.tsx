@@ -54,9 +54,11 @@ interface ProfitLossReport {
   operating_income: number;
   operating_margin: number;
   net_income_before_tax: number;
-  tax_expense: number;
-  net_income: number;
-  net_margin: number;
+  // מס לא מחושב במערכת — null (לא הערכה); רווח נקי אחרי-מס ושוליו נגזרים ממנו
+  tax_expense: number | null;
+  net_income: number | null;
+  net_margin: number | null;
+  tax_note_he?: string;
   total_revenue: number;
   total_expenses: number;
 }
@@ -71,7 +73,7 @@ interface BalanceSheetItem {
 interface BalanceSheetCrossCheck {
   method: string;
   ledger_retained_earnings_pretax: number;
-  independent_net_income_posttax: number;
+  independent_net_income_pretax: number;
   delta: number;
   note: string;
 }
@@ -137,6 +139,8 @@ const formatCurrency = (amount: number | null | undefined) => {
 };
 
 const formatPercent = (value: number) => `${value.toFixed(1)}%`;
+
+const TAX_NOT_COMPUTED = 'מס לא חושב';
 
 export const ReportsDashboard: React.FC = () => {
   const [activeReport, setActiveReport] = useState<ReportType>('profit-loss');
@@ -384,7 +388,7 @@ export const ReportsDashboard: React.FC = () => {
       { name: 'הכנסות', value: plReport.total_revenue, fill: '#22c55e' },
       { name: 'עלות מכר', value: Math.abs(plReport.cost_of_goods_sold.reduce((s: number, i: ProfitLossItem) => s + i.amount, 0)), fill: '#ef4444' },
       { name: 'הוצאות תפעול', value: Math.abs(plReport.operating_expenses.reduce((s: number, i: ProfitLossItem) => s + i.amount, 0)), fill: '#f59e0b' },
-      { name: 'רווח נקי', value: plReport.net_income, fill: plReport.net_income >= 0 ? '#3b82f6' : '#dc2626' }
+      { name: 'רווח לפני מס', value: plReport.net_income_before_tax, fill: plReport.net_income_before_tax >= 0 ? '#3b82f6' : '#dc2626' }
     ];
 
     return (
@@ -416,15 +420,15 @@ export const ReportsDashboard: React.FC = () => {
             <p className="text-sm text-gray-500">{formatPercent(plReport.gross_margin)} מרווח</p>
           </div>
           
-          <div className={`bg-white rounded-xl shadow-sm p-4 ${plReport.net_income < 0 ? 'border-2 border-red-300' : ''}`}>
-            <div className={`flex items-center gap-2 mb-2 ${plReport.net_income >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+          <div className={`bg-white rounded-xl shadow-sm p-4 ${plReport.net_income_before_tax < 0 ? 'border-2 border-red-300' : ''}`}>
+            <div className={`flex items-center gap-2 mb-2 ${plReport.net_income_before_tax >= 0 ? 'text-green-600' : 'text-red-600'}`}>
               <DollarSign className="w-5 h-5" />
-              <span className="text-sm">רווח נקי</span>
+              <span className="text-sm">רווח לפני מס</span>
             </div>
-            <p className={`text-2xl font-bold ${plReport.net_income >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-              {formatCurrency(plReport.net_income)}
+            <p className={`text-2xl font-bold ${plReport.net_income_before_tax >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+              {formatCurrency(plReport.net_income_before_tax)}
             </p>
-            <p className="text-sm text-gray-500">{formatPercent(plReport.net_margin)} מרווח נקי</p>
+            <p className="text-sm text-gray-500">{plReport.tax_note_he ?? TAX_NOT_COMPUTED}</p>
           </div>
         </div>
 
@@ -559,16 +563,18 @@ export const ReportsDashboard: React.FC = () => {
             </div>
             <div className="flex justify-between py-2 border-t">
               <span>מס</span>
-              <span className="text-red-600">({formatCurrency(plReport.tax_expense)})</span>
+              <span className="text-gray-500">
+                {plReport.tax_expense == null ? (plReport.tax_note_he ?? TAX_NOT_COMPUTED) : `(${formatCurrency(plReport.tax_expense)})`}
+              </span>
             </div>
           </div>
 
-          {/* רווח נקי */}
-          <div className={`p-4 ${plReport.net_income >= 0 ? 'bg-green-100' : 'bg-red-100'}`}>
+          {/* רווח נקי — אחרי מס; לא מוצג כל עוד המס לא חושב */}
+          <div className="p-4 bg-gray-100">
             <div className="flex justify-between items-center">
-              <span className="text-lg font-bold">רווח נקי</span>
-              <span className={`text-2xl font-bold ${plReport.net_income >= 0 ? 'text-green-700' : 'text-red-700'}`}>
-                {formatCurrency(plReport.net_income)}
+              <span className="text-lg font-bold">רווח נקי (אחרי מס)</span>
+              <span className="text-lg font-bold text-gray-600">
+                {plReport.net_income == null ? (plReport.tax_note_he ?? TAX_NOT_COMPUTED) : formatCurrency(plReport.net_income)}
               </span>
             </div>
           </div>
@@ -759,8 +765,8 @@ export const ReportsDashboard: React.FC = () => {
                   <span>{formatCurrency(bsReport.cross_check.ledger_retained_earnings_pretax)}</span>
                 </div>
                 <div className="flex justify-between text-purple-800">
-                  <span>רווח נקי אחרי מס (P&L עצמאי)</span>
-                  <span>{formatCurrency(bsReport.cross_check.independent_net_income_posttax)}</span>
+                  <span>רווח לפני מס (P&L עצמאי)</span>
+                  <span>{formatCurrency(bsReport.cross_check.independent_net_income_pretax)}</span>
                 </div>
                 <div className="flex justify-between text-purple-900 font-semibold">
                   <span>פער</span>
@@ -929,7 +935,8 @@ export const ReportsDashboard: React.FC = () => {
           { label: 'סה"כ הוצאות', value: formatCurrency(plReport.total_expenses) },
           { label: 'רווח גולמי', value: formatCurrency(plReport.gross_profit) },
           { label: 'רווח תפעולי', value: formatCurrency(plReport.operating_income) },
-          { label: 'רווח נקי', value: formatCurrency(plReport.net_income) },
+          { label: 'רווח לפני מס', value: formatCurrency(plReport.net_income_before_tax) },
+          { label: 'מס', value: plReport.tax_note_he ?? TAX_NOT_COMPUTED },
         ],
       }];
     }

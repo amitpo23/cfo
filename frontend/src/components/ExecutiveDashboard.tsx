@@ -88,7 +88,7 @@ const ExecutiveDashboard: React.FC<Props> = ({ darkMode }) => {
       }
       icon={Gauge}
       metrics={[
-        { label: 'רווח נקי', value: fmt(profitLoss.net_income || 0), tone: (profitLoss.net_income || 0) >= 0 ? 'emerald' : 'rose' },
+        { label: 'רווח לפני מס', value: fmt(profitLoss.net_income_before_tax || 0), tone: (profitLoss.net_income_before_tax || 0) >= 0 ? 'emerald' : 'rose' },
         { label: 'תנועות לא מותאמות', value: String(unreconciledCount(bank)), tone: unreconciledCount(bank) > 0 ? 'amber' : 'emerald' },
         { label: 'סטיית תקציב', value: `${(budget.variance_percentage || 0).toFixed(1)}%`, tone: (budget.variance_percentage || 0) < -5 ? 'rose' : 'blue' },
         { label: 'עמלות', value: fmt(fees.total_fees || 0), tone: 'slate' },
@@ -135,8 +135,8 @@ const ExecutiveDashboard: React.FC<Props> = ({ darkMode }) => {
           {(d) => (<>
             <Row label="הכנסות" value={fmt(d.total_revenue)} />
             <Row label="הוצאות" value={fmt(d.total_expenses)} />
-            <Row label="רווח נקי" value={fmt(d.net_income)} warn={d.net_income < 0} />
-            <Row label="שולי רווח נקי" value={pct((d.net_margin || 0) / 100)} />
+            <Row label="רווח לפני מס" value={fmt(d.net_income_before_tax)} warn={d.net_income_before_tax < 0} />
+            <Row label="מס" value={d.tax_note_he ?? 'מס לא חושב'} />
           </>)}
         </Card>
 

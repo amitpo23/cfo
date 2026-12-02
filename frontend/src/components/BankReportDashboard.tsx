@@ -76,8 +76,8 @@ const BankReportDashboard: React.FC<Props> = ({ darkMode }) => {
               ['סך הכנסות', fmt(data.profit_loss.total_revenue)],
               ['סך הוצאות', fmt(data.profit_loss.total_expenses)],
               ['רווח גולמי', fmt(data.profit_loss.gross_profit)],
-              ['רווח נקי', fmt(data.profit_loss.net_income)],
-              ['שולי רווח נקי', pct(data.profit_loss.net_margin)],
+              ['רווח לפני מס', fmt(data.profit_loss.net_income_before_tax)],
+              ['מס', data.profit_loss.tax_note_he ?? 'מס לא חושב'],
             ]} />
             <Section icon={Wallet} title="מאזן ומזומנים" rows={[
               ['סך נכסים', fmt(data.balance_sheet.total_assets)],

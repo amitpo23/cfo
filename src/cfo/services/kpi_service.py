@@ -79,14 +79,16 @@ class FinancialSnapshot:
     revenue_ytd: float
     expenses_mtd: float
     expenses_ytd: float
-    net_income_mtd: float
-    net_income_ytd: float
+    net_income_mtd: Optional[float]
+    net_income_ytd: Optional[float]
     cash_balance: float
     receivables: float
     payables: float
     working_capital: float
     burn_rate: float
     runway_months: float
+    net_income_before_tax_mtd: Optional[float] = None
+    net_income_before_tax_ytd: Optional[float] = None
 
 
 @dataclass
@@ -119,11 +121,11 @@ KPI_DEFINITIONS = {
     },
     'net_margin': {
         'name': 'Net Margin',
-        'name_hebrew': 'מרווח נקי',
+        'name_hebrew': 'מרווח רווח לפני מס',
         'category': KPICategory.PROFITABILITY,
         'unit': '%',
-        'formula': 'רווח נקי / הכנסות × 100',
-        'description': 'אחוז הרווח הנקי מההכנסות',
+        'formula': 'רווח לפני מס / הכנסות × 100',
+        'description': 'אחוז הרווח לפני מס מההכנסות (מס לא חושב)',
         'target': 15,
         'benchmark': 10,
         'higher_is_better': True
@@ -155,7 +157,7 @@ KPI_DEFINITIONS = {
         'name_hebrew': 'תשואה על ההון',
         'category': KPICategory.PROFITABILITY,
         'unit': '%',
-        'formula': 'רווח נקי / הון עצמי × 100',
+        'formula': 'רווח לפני מס / הון עצמי × 100',
         'description': 'תשואה על ההון העצמי',
         'target': 15,
         'benchmark': 12,
@@ -166,7 +168,7 @@ KPI_DEFINITIONS = {
         'name_hebrew': 'תשואה על הנכסים',
         'category': KPICategory.PROFITABILITY,
         'unit': '%',
-        'formula': 'רווח נקי / סך נכסים × 100',
+        'formula': 'רווח לפני מס / סך נכסים × 100',
         'description': 'תשואה על סך הנכסים',
         'target': 10,
         'benchmark': 8,
@@ -614,16 +616,16 @@ class KPIService:
             if kpi_id == 'gross_margin':
                 return ((data['revenue'] - data['cogs']) / data['revenue'] * 100) if data['revenue'] else 0
             elif kpi_id == 'net_margin':
-                return (data['net_income'] / data['revenue'] * 100) if data['revenue'] else 0
+                return (data['net_income_before_tax'] / data['revenue'] * 100) if data['revenue'] else 0
             elif kpi_id == 'operating_margin':
                 return (data['operating_income'] / data['revenue'] * 100) if data['revenue'] else 0
             elif kpi_id == 'ebitda_margin':
                 ebitda = data['operating_income'] + data.get('depreciation', 0)
                 return (ebitda / data['revenue'] * 100) if data['revenue'] else 0
             elif kpi_id == 'roe':
-                return (data['net_income'] / data['equity'] * 100) if data['equity'] else 0
+                return (data['net_income_before_tax'] / data['equity'] * 100) if data['equity'] else 0
             elif kpi_id == 'roa':
-                return (data['net_income'] / data['total_assets'] * 100) if data['total_assets'] else 0
+                return (data['net_income_before_tax'] / data['total_assets'] * 100) if data['total_assets'] else 0
             elif kpi_id == 'current_ratio':
                 return data['current_assets'] / data['current_liabilities'] if data['current_liabilities'] else 0
             elif kpi_id == 'quick_ratio':
@@ -679,7 +681,9 @@ class KPIService:
         revenue = float(pl.total_revenue or 0)
         cogs = float((pl.total_revenue or 0) - (pl.gross_profit or 0))
         operating_income = float(pl.operating_income or 0)
-        net_income = float(pl.net_income or 0)
+        # מס לא חושב — הרווחיות נמדדת לפני מס, לא מ"רווח נקי" מוערך.
+        net_income_before_tax = float(pl.net_income_before_tax or 0)
+        total_expenses = float(pl.total_expenses or 0)
 
         bal = self._balance_snapshot()
 
@@ -691,15 +695,16 @@ class KPIService:
             self.organization_id, prev_start, prev_end, compare_previous=False
         )
         prev_rev = float(prev_pl.total_revenue or 0)
-        prev_profit = float(prev_pl.net_income or 0)
+        prev_profit = float(prev_pl.net_income_before_tax or 0)
         revenue_growth = ((revenue - prev_rev) / prev_rev * 100) if prev_rev else 0.0
-        profit_growth = ((net_income - prev_profit) / prev_profit * 100) if prev_profit else 0.0
+        profit_growth = ((net_income_before_tax - prev_profit) / prev_profit * 100) if prev_profit else 0.0
 
         return {
             "revenue": revenue,
             "cogs": cogs,
             "operating_income": operating_income,
-            "net_income": net_income,
+            "net_income_before_tax": net_income_before_tax,
+            "total_expenses": total_expenses,
             "total_assets": bal["total_assets"],
             "current_assets": bal["current_assets"],
             "current_liabilities": bal["current_liabilities"],
@@ -721,8 +726,8 @@ class KPIService:
         """תמונת מצב פיננסית אמיתית (MTD + YTD)."""
         mtd = self._get_financial_data(as_of_date, "monthly")
         ytd = self._get_financial_data(as_of_date, "yearly")
-        expenses_mtd = mtd["revenue"] - mtd["net_income"]
-        expenses_ytd = ytd["revenue"] - ytd["net_income"]
+        expenses_mtd = mtd["total_expenses"]
+        expenses_ytd = ytd["total_expenses"]
         burn_rate = expenses_mtd - mtd["revenue"]  # חיובי = שריפת מזומן
         runway = (mtd["cash"] / burn_rate) if burn_rate > 0 else 999
 
@@ -732,8 +737,10 @@ class KPIService:
             revenue_ytd=ytd["revenue"],
             expenses_mtd=expenses_mtd,
             expenses_ytd=expenses_ytd,
-            net_income_mtd=mtd["net_income"],
-            net_income_ytd=ytd["net_income"],
+            net_income_mtd=None,  # מס לא חושב — אין רווח נקי אחרי-מס
+            net_income_ytd=None,
+            net_income_before_tax_mtd=mtd["net_income_before_tax"],
+            net_income_before_tax_ytd=ytd["net_income_before_tax"],
             cash_balance=mtd["cash"],
             receivables=mtd["receivables"],
             payables=mtd["payables"],

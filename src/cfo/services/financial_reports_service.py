@@ -38,6 +38,9 @@ class ReportPeriod(str, Enum):
     CUSTOM = "custom"
 
 
+TAX_NOT_COMPUTED_HE = "מס לא חושב"
+
+
 @dataclass
 class ProfitLossItem:
     """פריט בדוח רווח והפסד"""
@@ -64,9 +67,11 @@ class ProfitLossReport:
     other_income: List[ProfitLossItem]
     other_expenses: List[ProfitLossItem]
     net_income_before_tax: float
-    tax_expense: float
-    net_income: float
-    net_margin: float
+    # מס לא מחושב במערכת (אין שומה/נתוני מס) — None, לא הערכה. רווח נקי
+    # אחרי-מס ושוליו נגזרים מהמס ולכן גם הם None (honest-null).
+    tax_expense: Optional[float]
+    net_income: Optional[float]
+    net_margin: Optional[float]
     total_revenue: float
     total_expenses: float
     # סיוג כיסוי נתונים. רו"ה נכון אריתמטית יכול להיות חסר משמעות
@@ -77,6 +82,7 @@ class ProfitLossReport:
     disclaimer: str = ledger_service.DISCLAIMER
     includes_imported: bool = False
     imported_warning_he: Optional[str] = None
+    tax_note_he: str = TAX_NOT_COMPUTED_HE
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -392,11 +398,7 @@ class FinancialReportsService:
         total_other_expense = sum(i.amount for i in other_expense_items)
         net_before_tax = operating_income + total_other_income - total_other_expense
         
-        # מס (הערכה 23%)
-        tax_expense = max(0, net_before_tax * 0.23)
-        net_income = net_before_tax - tax_expense
-        net_margin = (net_income / total_revenue * 100) if total_revenue else 0
-        
+        # מס לא מחושב — אין הערכה (לשעבר 23% קבוע). רווח אחרי-מס לא ידוע.
         # חישוב אחוזים מההכנסות
         for item in revenue_items:
             item.percentage = (item.amount / total_revenue * 100) if total_revenue else 0
@@ -418,9 +420,9 @@ class FinancialReportsService:
             other_income=other_income_items,
             other_expenses=other_expense_items,
             net_income_before_tax=float(net_before_tax),
-            tax_expense=float(tax_expense),
-            net_income=float(net_income),
-            net_margin=float(net_margin),
+            tax_expense=None,
+            net_income=None,
+            net_margin=None,
             total_revenue=float(total_revenue),
             total_expenses=float(total_expenses),
             coverage=self._coverage_disclosure(
@@ -489,9 +491,8 @@ class FinancialReportsService:
         ]
         equity_note = (
             "העודפים כאן הם לפני מס — פנקס ה-ledger הנגזר אינו כולל רישום "
-            "מס הכנסה (אין לו מסמך מקור מסונכרן). לרווח הנקי אחרי-מס לאותה "
-            "תקופה ר' טאב \"רווח והפסד\"; ההפרש בין השניים הוא בערך הפרשת "
-            "המס — ר' הבדיקה העצמאית למטה."
+            "מס הכנסה (אין לו מסמך מקור מסונכרן), ומס לא חושב במערכת. "
+            "ר' הבדיקה העצמאית מול הרווח לפני מס בטאב \"רווח והפסד\" למטה."
         )
 
         # בדיקה עצמאית (לא-תלויה בפנקס ה-ledger): P&L מחושב בנפרד, כדי
@@ -502,15 +503,14 @@ class FinancialReportsService:
             organization_id, date(1900, 1, 1), as_of_date, compare_previous=False
         )
         ledger_retained_pretax = ledger_bs["equity"]["retained_earnings"]
-        independent_net_income_posttax = independent_pl.net_income
+        independent_net_income_pretax = independent_pl.net_income_before_tax
         cross_check = {
-            "method": "עודפים לפני-מס (ledger) מול רווח נקי אחרי-מס (חישוב P&L עצמאי)",
+            "method": "עודפים לפני-מס (ledger) מול רווח לפני מס (חישוב P&L עצמאי)",
             "ledger_retained_earnings_pretax": ledger_retained_pretax,
-            "independent_net_income_posttax": independent_net_income_posttax,
-            "delta": round(ledger_retained_pretax - independent_net_income_posttax, 2),
+            "independent_net_income_pretax": independent_net_income_pretax,
+            "delta": round(ledger_retained_pretax - independent_net_income_pretax, 2),
             "note": (
-                "פער צפוי בין השניים ≈ הפרשת המס שאינה רשומה בפנקס ה-ledger "
-                "הנגזר (אין לה מסמך מקור מסונכרן); פער חורג מעבר לכך מצריך בדיקה."
+                "שני הצדדים לפני מס (מס לא חושב) — פער ביניהם מצריך בדיקה."
             ),
         }
 
@@ -737,13 +737,7 @@ class FinancialReportsService:
         row += 1
         
         ws.cell(row=row, column=1, value='מס')
-        ws.cell(row=row, column=2, value=report.tax_expense).number_format = currency_format
-        row += 1
-        
-        ws.cell(row=row, column=1, value='רווח נקי').font = Font(bold=True, size=14)
-        ws.cell(row=row, column=2, value=report.net_income).number_format = currency_format
-        ws.cell(row=row, column=2).font = Font(bold=True, size=14)
-        ws.cell(row=row, column=3, value=report.net_margin / 100).number_format = percent_format
+        ws.cell(row=row, column=2, value=TAX_NOT_COMPUTED_HE)
         
         # התאמת רוחב עמודות
         ws.column_dimensions['A'].width = 25
@@ -1381,7 +1375,7 @@ class FinancialReportsService:
             "expenses": _delta(cur.total_expenses, prev.total_expenses),
             "gross_profit": _delta(cur.gross_profit, prev.gross_profit),
             "operating_income": _delta(cur.operating_income, prev.operating_income),
-            "net_income": _delta(cur.net_income, prev.net_income),
+            "net_income_before_tax": _delta(cur.net_income_before_tax, prev.net_income_before_tax),
         }
 
         cur_series = self._monthly_series(organization_id, cur_year)
