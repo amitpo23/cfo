@@ -6,8 +6,12 @@ from cfo.models import BankTransaction, Invoice, InvoiceStatus
 from cfo.services import reconciliation_dispatch
 
 
-def test_sumit_dispatch_marks_unsupported_when_connector_has_no_writeback(client, owner):
+def test_sumit_dispatch_marks_unsupported_when_connector_has_no_writeback(client, owner, monkeypatch):
+    from cfo.config import settings
     org_id = owner["user"]["organization_id"]
+    # The env SUMIT key serves only allowlisted orgs. Allowlist this one here, so the
+    # test does not depend on a developer .env (a clean checkout has none).
+    monkeypatch.setattr(settings, "sumit_env_credential_org_ids", str(org_id))
     db = SessionLocal()
     try:
         inv = Invoice(
